@@ -24,12 +24,13 @@ function dsdl {
         if (!$ytCommand) { throw 'yt-dlp was not found. Check installation and PATH.' }
         $ytExecutable = $ytCommand.Source
 
+        $stateDirectory = Join-Path $env:LOCALAPPDATA 'dsdl'
+        New-Item -ItemType Directory -Path $stateDirectory -Force -ErrorAction SilentlyContinue | Out-Null
+
         # Vimeo (and others) often break on an outdated yt-dlp, since extraction
         # logic changes often. Check for an update at most once a day; never
         # block the download if the check itself fails.
         try {
-            $stateDirectory = Join-Path $env:LOCALAPPDATA 'dsdl'
-            New-Item -ItemType Directory -Path $stateDirectory -Force -ErrorAction SilentlyContinue | Out-Null
             $lastCheckPath = Join-Path $stateDirectory '.last_update_check'
             $shouldCheck = $true
             if (Test-Path -LiteralPath $lastCheckPath -PathType Leaf) {
@@ -235,35 +236,55 @@ except Exception as exc:
             }
         }
 
-        # User-selected browser wins. Automatic Vimeo order: Whale, then Firefox.
-        # No cookie files are exported, and no browser processes are terminated.
-        $browserCandidates = @('')
+        # Cookie source order for Vimeo: a saved cookies file first (works even
+        # while Whale is open, since it never touches the browser), then Whale,
+        # then Firefox. Whichever browser attempt succeeds also dumps its
+        # cookies to that file, so once one run succeeds, later runs use the
+        # file and never need the browser again until those cookies expire.
+        $vimeoCookiesFile = Join-Path $stateDirectory 'vimeo-cookies.txt'
+        $cookieAttempts = @(@{ Mode = 'none'; Name = $null })
         if (![string]::IsNullOrWhiteSpace($Browser)) {
-            $browserCandidates = @($Browser)
+            $cookieAttempts = @(@{ Mode = 'browser'; Name = $Browser })
         }
         elseif ($isVimeo) {
-            $browserCandidates = @('whale', 'firefox')
+            $cookieAttempts = @()
+            if (Test-Path -LiteralPath $vimeoCookiesFile -PathType Leaf) {
+                $cookieAttempts += @{ Mode = 'file'; Name = 'saved cookies file' }
+            }
+            $cookieAttempts += @{ Mode = 'browser'; Name = 'whale' }
+            $cookieAttempts += @{ Mode = 'browser'; Name = 'firefox' }
         }
         Write-Host "`nSite: $targetHost" -ForegroundColor Cyan
         Write-Host "Save to: $DownloadDirectory`n" -ForegroundColor Cyan
         $downloadExitCode = 1
-        foreach ($cookieBrowser in $browserCandidates) {
+        for ($i = 0; $i -lt $cookieAttempts.Count; $i++) {
+            $attempt = $cookieAttempts[$i]
             $attemptArgs = @($downloadArgs)
-            if ($cookieBrowser) {
-                Write-Host "Login cookies: $cookieBrowser" -ForegroundColor Cyan
-                $attemptArgs += @('--cookies-from-browser', $cookieBrowser)
+            if ($attempt.Mode -eq 'file') {
+                Write-Host "Login cookies: $($attempt.Name)" -ForegroundColor Cyan
+                $attemptArgs += @('--cookies', $vimeoCookiesFile)
+            }
+            elseif ($attempt.Mode -eq 'browser') {
+                Write-Host "Login cookies: $($attempt.Name)" -ForegroundColor Cyan
+                $attemptArgs += @('--cookies-from-browser', $attempt.Name)
+                if ($isVimeo) {
+                    # Persist whatever cookies this attempt ends up using, so a
+                    # success here refreshes the saved file for next time.
+                    $attemptArgs += @('--cookies', $vimeoCookiesFile)
+                }
             }
             $attemptArgs += @('--', $targetUrl)
             & $ytExecutable @attemptArgs
             $downloadExitCode = $LASTEXITCODE
             if ($downloadExitCode -eq 0) { break }
-            if ($browserCandidates.Count -gt 1 -and $cookieBrowser -eq 'whale') {
-                Write-Warning 'Whale attempt failed. Retrying once with Firefox cookies.'
+            if ($i -lt $cookieAttempts.Count - 1) {
+                $nextName = $cookieAttempts[$i + 1].Name
+                Write-Warning "$($attempt.Name) attempt failed. Retrying with: $nextName"
             }
         }
         if ($downloadExitCode -ne 0) {
             if ($isVimeo) {
-                throw "Vimeo failed (exit code: $downloadExitCode). Sign in to Vimeo in Whale or Firefox. For cookie-copy errors, close that browser including background processes, then retry. See the original errors above."
+                throw "Vimeo failed (exit code: $downloadExitCode). Sign in to Vimeo in Whale or Firefox, then retry - a successful run saves working cookies to '$vimeoCookiesFile' so later downloads won't need the browser. For cookie-copy errors, close that browser (including background processes), then retry. See the original errors above."
             }
             throw "yt-dlp failed (exit code: $downloadExitCode). See the error above."
         }
