@@ -1,4 +1,4 @@
-# Thin CLI wrapper around the dsdl function, meant to be launched as its own
+﻿# Thin CLI wrapper around the dsdl function, meant to be launched as its own
 # child process (e.g. by DsdlApp.ps1) so each queued download is an isolated
 # process with a plain 0/1 exit code.
 param(

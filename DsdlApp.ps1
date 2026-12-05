@@ -1,24 +1,248 @@
-﻿# dsdl GUI app: paste a URL, it queues and downloads one at a time, with a
-# collapsible console-style log panel. Settings (folder/resolution/Vimeo
-# login) persist across restarts. Install with Install-DsdlApp.ps1.
+﻿# dsdl GUI app (Peach Flow, light theme): paste a URL, it queues and downloads
+# one at a time, with a collapsible console-style log panel. Settings
+# (folder/resolution/Vimeo login) persist across restarts. Visual reference:
+# dsdl-peach-flow.html. Install with Install-DsdlApp.ps1 (install.bat).
+# -InitialUrl: optionally queue a URL as soon as the window opens.
+param([string]$InitialUrl)
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
+# ---------------------------------------------------------------------------
+# Custom painted controls. Each one fills its whole rectangle with its own
+# BackColor (the surface it sits on) BEFORE drawing its rounded shape, so the
+# corners outside the rounded path always match the background - never black.
+# C# so OnPaint is reliable on Windows PowerShell 5.1 / .NET 4.
+# ---------------------------------------------------------------------------
+if (-not ('Dsdl.RoundButton' -as [type])) {
+    Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Windows.Forms;
+
+namespace Dsdl {
+
+    public static class Gfx {
+        public static GraphicsPath Round(Rectangle r, int radius) {
+            int d = radius * 2;
+            GraphicsPath p = new GraphicsPath();
+            if (d > r.Width) d = r.Width;
+            if (d > r.Height) d = r.Height;
+            if (d <= 0) { p.AddRectangle(r); p.CloseFigure(); return p; }
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+    }
+
+    // Rounded button. Primary = filled accent with white text; otherwise a
+    // white button with a hairline border. BackColor is the surface behind it.
+    public class RoundButton : Button {
+        public int Radius = 5;
+        public bool Primary = false;
+        public Color Accent = ColorTranslator.FromHtml("#b8430b");
+        public Color AccentHover = ColorTranslator.FromHtml("#973708");
+        public Color BorderColor = ColorTranslator.FromHtml("#cfc5bd");
+        public Color HoverFill = ColorTranslator.FromHtml("#fff4ea");
+        public Color HoverBorder = ColorTranslator.FromHtml("#ba8060");
+        private bool _hover = false;
+        public RoundButton() {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
+                     ControlStyles.OptimizedDoubleBuffer, true);
+            FlatStyle = FlatStyle.Flat;
+            FlatAppearance.BorderSize = 0;
+            FlatAppearance.MouseOverBackColor = Color.Transparent;
+            FlatAppearance.MouseDownBackColor = Color.Transparent;
+            BackColor = Color.White;
+        }
+        protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnPaint(PaintEventArgs e) {
+            Graphics g = e.Graphics;
+            using (SolidBrush bg = new SolidBrush(BackColor)) g.FillRectangle(bg, ClientRectangle);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Rectangle r = ClientRectangle; r.Width -= 1; r.Height -= 1;
+            using (GraphicsPath p = Gfx.Round(r, Radius)) {
+                if (Primary) {
+                    using (SolidBrush br = new SolidBrush(_hover ? AccentHover : Accent)) g.FillPath(br, p);
+                } else {
+                    using (SolidBrush br = new SolidBrush(_hover ? HoverFill : Color.White)) g.FillPath(br, p);
+                    using (Pen pen = new Pen(_hover ? HoverBorder : BorderColor, 1f)) g.DrawPath(pen, p);
+                }
+            }
+            Color fg = Primary ? Color.White : ForeColor;
+            TextRenderer.DrawText(g, Text, Font, ClientRectangle, fg,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        }
+    }
+
+    // Rounded white field hosting a borderless TextBox.
+    public class FieldBox : Panel {
+        public int Radius = 5;
+        public Color Border = ColorTranslator.FromHtml("#cfc5bd");
+        public TextBox Inner;
+        public FieldBox() {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
+                     ControlStyles.OptimizedDoubleBuffer, true);
+            BackColor = Color.White;
+            Inner = new TextBox();
+            Inner.BorderStyle = BorderStyle.None;
+            Inner.BackColor = Color.White;
+            Controls.Add(Inner);
+        }
+        protected override void OnResize(EventArgs e) {
+            base.OnResize(e);
+            int pad = 8;
+            Inner.Left = pad;
+            Inner.Width = Width - pad * 2;
+            Inner.Top = Math.Max(1, (Height - Inner.Height) / 2);
+        }
+        protected override void OnPaint(PaintEventArgs e) {
+            Graphics g = e.Graphics;
+            using (SolidBrush bg = new SolidBrush(BackColor)) g.FillRectangle(bg, ClientRectangle);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Rectangle r = ClientRectangle; r.Width -= 1; r.Height -= 1;
+            using (GraphicsPath p = Gfx.Round(r, Radius)) {
+                using (SolidBrush b = new SolidBrush(Color.White)) g.FillPath(b, p);
+                using (Pen pen = new Pen(Border, 1f)) g.DrawPath(pen, p);
+            }
+        }
+    }
+
+    // Rounded pill badge. BackColor is the row surface behind it.
+    public class Pill : Control {
+        public Color Fill = ColorTranslator.FromHtml("#eeeae6");
+        public Color Text2 = ColorTranslator.FromHtml("#514941");
+        public Pill() {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
+                     ControlStyles.OptimizedDoubleBuffer, true);
+            BackColor = Color.White;
+        }
+        public void SetState(Color fill, Color text) { Fill = fill; Text2 = text; Invalidate(); }
+        protected override void OnPaint(PaintEventArgs e) {
+            Graphics g = e.Graphics;
+            using (SolidBrush bg = new SolidBrush(BackColor)) g.FillRectangle(bg, ClientRectangle);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Size ts = TextRenderer.MeasureText(g, Text, Font);
+            int pillW = Math.Min(Width - 1, ts.Width + 16);
+            int pillH = Math.Min(Height - 1, 18);
+            Rectangle r = new Rectangle(0, (Height - pillH) / 2, pillW, pillH);
+            using (GraphicsPath p = Gfx.Round(r, pillH / 2)) {
+                using (SolidBrush b = new SolidBrush(Fill)) g.FillPath(b, p);
+            }
+            TextRenderer.DrawText(g, Text, Font, r, Text2,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        }
+    }
+
+    // Rounded progress bar. BackColor is the surface behind it.
+    public class ProgressRound : Control {
+        private int _value = 0;
+        public Color Track = ColorTranslator.FromHtml("#fae1d1");
+        public Color FillColor = ColorTranslator.FromHtml("#d45a17");
+        public ProgressRound() {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
+                     ControlStyles.OptimizedDoubleBuffer, true);
+            BackColor = Color.White;
+        }
+        public int Value {
+            get { return _value; }
+            set { int v = value; if (v < 0) v = 0; if (v > 100) v = 100; _value = v; Invalidate(); }
+        }
+        protected override void OnPaint(PaintEventArgs e) {
+            Graphics g = e.Graphics;
+            using (SolidBrush bg = new SolidBrush(BackColor)) g.FillRectangle(bg, ClientRectangle);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            int h = 5;
+            Rectangle r = new Rectangle(0, (Height - h) / 2, Width - 1, h);
+            int rad = h / 2;
+            using (GraphicsPath p = Gfx.Round(r, rad)) {
+                using (SolidBrush b = new SolidBrush(Track)) g.FillPath(b, p);
+            }
+            int w = (int)(r.Width * (_value / 100.0));
+            if (w > 2) {
+                Rectangle fr = new Rectangle(r.X, r.Y, w, h);
+                using (GraphicsPath p = Gfx.Round(fr, rad))
+                using (SolidBrush b = new SolidBrush(FillColor)) g.FillPath(b, p);
+            }
+        }
+    }
+
+    // Rounded card with a colored header band (peach for the queue), header
+    // text drawn clipped to the rounded top corners.
+    public class HeaderCard : Panel {
+        public int Radius = 7;
+        public int HeaderHeight = 30;
+        public Color Body = Color.White;
+        public Color Border = ColorTranslator.FromHtml("#edc4ac");
+        public Color HeaderFill = ColorTranslator.FromHtml("#ffead8");
+        public Color HeaderText = ColorTranslator.FromHtml("#773309");
+        public string HeaderString = "";
+        public HeaderCard() {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
+                     ControlStyles.OptimizedDoubleBuffer, true);
+            BackColor = Color.White;
+        }
+        protected override void OnPaint(PaintEventArgs e) {
+            Graphics g = e.Graphics;
+            using (SolidBrush bg = new SolidBrush(BackColor)) g.FillRectangle(bg, ClientRectangle);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Rectangle r = ClientRectangle; r.Width -= 1; r.Height -= 1;
+            using (GraphicsPath p = Gfx.Round(r, Radius)) {
+                Region old = g.Clip;
+                g.SetClip(p, CombineMode.Replace);
+                using (SolidBrush b = new SolidBrush(Body)) g.FillRectangle(b, r);
+                Rectangle hb = new Rectangle(r.X, r.Y, r.Width, HeaderHeight);
+                using (SolidBrush b = new SolidBrush(HeaderFill)) g.FillRectangle(b, hb);
+                using (Pen pen = new Pen(Border, 1f)) g.DrawLine(pen, r.X, r.Y + HeaderHeight, r.Right, r.Y + HeaderHeight);
+                g.Clip = old;
+                using (Pen pen = new Pen(Border, 1f)) g.DrawPath(pen, p);
+            }
+            Rectangle tr = new Rectangle(10, 0, Width - 20, HeaderHeight);
+            using (Font f = new Font(Font, FontStyle.Bold))
+                TextRenderer.DrawText(g, HeaderString, f, tr, HeaderText,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+        }
+    }
+}
+'@
+}
+
 $script:ModuleDirectory = $PSScriptRoot
+if ([string]::IsNullOrEmpty($script:ModuleDirectory)) {
+    $script:ModuleDirectory = Split-Path -Parent ([System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName)
+}
 $script:WrapperScript = Join-Path $script:ModuleDirectory 'Invoke-DsdlDownload.ps1'
 $script:SettingsPath = Join-Path $script:ModuleDirectory 'app-settings.json'
+$script:IconPath = Join-Path $script:ModuleDirectory 'dsdl.ico'
 
 $script:Pending = New-Object System.Collections.Generic.Queue[object]
 $script:CurrentProcess = $null
-$script:CurrentRow = $null
+$script:CurrentItem = $null
 $script:CurrentSubscriptionIds = @()
 $global:DsdlLogQueue = New-Object System.Collections.Concurrent.ConcurrentQueue[string]
 
+# Palette (from dsdl-peach-flow.html)
+$C_Ink    = [System.Drawing.ColorTranslator]::FromHtml('#27221f')
+$C_Muted  = [System.Drawing.ColorTranslator]::FromHtml('#65584f')
+$C_Accent = [System.Drawing.ColorTranslator]::FromHtml('#b8430b')
+$C_Media  = [System.Drawing.ColorTranslator]::FromHtml('#9b4315')
+$C_RowAlt = [System.Drawing.ColorTranslator]::FromHtml('#fffbf7')
+
+$Font_UI     = New-Object System.Drawing.Font('Malgun Gothic', 9.5)
+$Font_UIBold = New-Object System.Drawing.Font('Malgun Gothic', 9.5, [System.Drawing.FontStyle]::Bold)
+$Font_Label  = New-Object System.Drawing.Font('Malgun Gothic', 9.5, [System.Drawing.FontStyle]::Bold)
+$Font_Pill   = New-Object System.Drawing.Font('Malgun Gothic', 8.5, [System.Drawing.FontStyle]::Bold)
+$Font_Name   = New-Object System.Drawing.Font('Malgun Gothic', 9.5)
+$Font_Log    = New-Object System.Drawing.Font('Consolas', 9)
+$Font_Icon   = New-Object System.Drawing.Font('Segoe MDL2 Assets', 10)
+
 # ---------------------------------------------------------------------------
-# Windows command-line argument quoting (CommandLineToArgvW rules), since we
-# build the child process's argument string manually for maximum .NET
-# Framework compatibility rather than relying on ProcessStartInfo.ArgumentList.
+# Windows command-line argument quoting (CommandLineToArgvW rules).
 # ---------------------------------------------------------------------------
 function ConvertTo-EscapedArgument {
     param([string]$Value)
@@ -71,13 +295,126 @@ function Save-AppSettings {
 }
 
 # ---------------------------------------------------------------------------
-# Download queue
+# Log panel
 # ---------------------------------------------------------------------------
 function Add-LogLine {
     param([string]$Text)
-    $script:RtbLog.AppendText($Text + "`r`n")
-    $script:RtbLog.SelectionStart = $script:RtbLog.TextLength
-    $script:RtbLog.ScrollToCaret()
+    $rtb = $script:RtbLog
+    $tagColors = @{
+        '[정보]' = [System.Drawing.ColorTranslator]::FromHtml('#e3c7ad')
+        '[전송]' = [System.Drawing.ColorTranslator]::FromHtml('#ffad78')
+        '[병합]' = [System.Drawing.ColorTranslator]::FromHtml('#e3c7ad')
+        '[완료]' = [System.Drawing.ColorTranslator]::FromHtml('#a7e4a9')
+        '[오류]' = [System.Drawing.ColorTranslator]::FromHtml('#ff9b8f')
+        '[실패]' = [System.Drawing.ColorTranslator]::FromHtml('#ff9b8f')
+    }
+    $start = $rtb.TextLength
+    $rtb.AppendText($Text + "`r`n")
+    foreach ($tag in $tagColors.Keys) {
+        $idx = $Text.IndexOf($tag)
+        if ($idx -ge 0) {
+            $rtb.Select($start + $idx, $tag.Length)
+            $rtb.SelectionColor = $tagColors[$tag]
+        }
+    }
+    $rtb.Select($rtb.TextLength, 0)
+    $rtb.SelectionColor = $rtb.ForeColor
+    $rtb.ScrollToCaret()
+}
+
+# ---------------------------------------------------------------------------
+# Queue
+# ---------------------------------------------------------------------------
+function Set-ItemState {
+    param($Item, [string]$State)
+    $Item.State = $State
+    $pill = $Item.Pill
+    switch ($State) {
+        '다운로드 중' { $pill.SetState([System.Drawing.ColorTranslator]::FromHtml('#ffe6d3'), [System.Drawing.ColorTranslator]::FromHtml('#8b3308')); $pill.Text = '다운로드 중' }
+        '대기'       { $pill.SetState([System.Drawing.ColorTranslator]::FromHtml('#eeeae6'), [System.Drawing.ColorTranslator]::FromHtml('#514941')); $pill.Text = '대기' }
+        '완료'       { $pill.SetState([System.Drawing.ColorTranslator]::FromHtml('#e5f1e5'), [System.Drawing.ColorTranslator]::FromHtml('#28613b')); $pill.Text = '완료 ✓' }
+        '실패'       { $pill.SetState([System.Drawing.ColorTranslator]::FromHtml('#f7d2d2'), [System.Drawing.ColorTranslator]::FromHtml('#c0392b')); $pill.Text = '실패' }
+    }
+    $Item.Progress.Visible = ($State -eq '다운로드 중')
+    $Item.PercentLabel.Visible = ($State -eq '다운로드 중')
+    $Item.Row.Invalidate($true)
+    Update-QueueHeader
+}
+
+function Update-QueueHeader {
+    $count = $script:RowsHost.Controls.Count
+    $script:QueueCard.HeaderString = "다운로드 큐 ($count)"
+    $script:QueueCard.Invalidate()
+}
+
+function New-QueueRow {
+    param([string]$Url, [string]$Title, [int]$Index)
+    $surface = if ($Index % 2 -eq 1) { $C_RowAlt } else { [System.Drawing.Color]::White }
+    $row = New-Object System.Windows.Forms.Panel
+    $row.Height = 30
+    $row.BackColor = $surface
+
+    $media = New-Object System.Windows.Forms.Label
+    $media.Text = [char]0xE714
+    $media.Font = $Font_Icon
+    $media.ForeColor = $C_Media
+    $media.TextAlign = 'MiddleCenter'
+    $media.Size = New-Object System.Drawing.Size(22, 30)
+    $media.Location = New-Object System.Drawing.Point(5, 0)
+    $media.BackColor = $surface
+    $row.Controls.Add($media)
+
+    $lbl = New-Object System.Windows.Forms.Label
+    $lbl.Text = $Title
+    $lbl.Font = $Font_Name
+    $lbl.ForeColor = $C_Ink
+    $lbl.AutoEllipsis = $true
+    $lbl.Location = New-Object System.Drawing.Point(30, 0)
+    $lbl.Size = New-Object System.Drawing.Size(220, 30)
+    $lbl.TextAlign = 'MiddleLeft'
+    $lbl.BackColor = $surface
+    $row.Controls.Add($lbl)
+
+    $pill = New-Object Dsdl.Pill
+    $pill.Font = $Font_Pill
+    $pill.BackColor = $surface
+    $pill.Size = New-Object System.Drawing.Size(84, 30)
+    $pill.Location = New-Object System.Drawing.Point(256, 0)
+    $row.Controls.Add($pill)
+
+    $prog = New-Object Dsdl.ProgressRound
+    $prog.BackColor = $surface
+    $prog.Size = New-Object System.Drawing.Size(120, 30)
+    $prog.Location = New-Object System.Drawing.Point(344, 0)
+    $prog.Visible = $false
+    $row.Controls.Add($prog)
+
+    $pct = New-Object System.Windows.Forms.Label
+    $pct.Text = '0%'
+    $pct.Font = $Font_UI
+    $pct.ForeColor = $C_Muted
+    $pct.Size = New-Object System.Drawing.Size(42, 30)
+    $pct.Location = New-Object System.Drawing.Point(470, 0)
+    $pct.TextAlign = 'MiddleLeft'
+    $pct.Visible = $false
+    $pct.BackColor = $surface
+    $row.Controls.Add($pct)
+
+    $item = [PSCustomObject]@{
+        Url = $Url; Title = $Title; Row = $row
+        TitleLabel = $lbl; Pill = $pill; Progress = $prog; PercentLabel = $pct
+        State = '대기'; Media = $media
+    }
+
+    $row.Add_Resize({
+            $w = $this.Width
+            $pct.Left = $w - 46
+            $prog.Left = $pct.Left - 124
+            $prog.Width = 120
+            $pill.Left = $prog.Left - 90
+            $lbl.Width = [Math]::Max(80, $pill.Left - 36)
+        }.GetNewClosure())
+    return $item
 }
 
 function Add-DownloadToQueue {
@@ -89,10 +426,14 @@ function Add-DownloadToQueue {
         [System.Windows.Forms.MessageBox]::Show('http:// 또는 https:// 로 시작하는 URL을 입력하세요.', 'dsdl') | Out-Null
         return $false
     }
-
-    $row = $script:LvQueue.Items.Add($Url)
-    $row.SubItems.Add('대기중') | Out-Null
-    $script:Pending.Enqueue(@{ Url = $Url; Row = $row })
+    $index = $script:RowsHost.Controls.Count
+    $item = New-QueueRow -Url $Url -Title $testUri.Host -Index $index
+    $item.Row.Dock = 'Top'
+    $script:RowsHost.Controls.Add($item.Row)
+    $script:RowsHost.Controls.SetChildIndex($item.Row, 0)
+    $item.Row.Width = $script:RowsHost.ClientSize.Width
+    Set-ItemState -Item $item -State '대기'
+    $script:Pending.Enqueue($item)
     Start-NextDownloadIfIdle
     return $true
 }
@@ -102,8 +443,10 @@ function Start-NextDownloadIfIdle {
     if ($script:Pending.Count -eq 0) { return }
 
     $item = $script:Pending.Dequeue()
-    $script:CurrentRow = $item.Row
-    $script:CurrentRow.SubItems[1].Text = '다운로드중'
+    $script:CurrentItem = $item
+    Set-ItemState -Item $item -State '다운로드 중'
+    $item.Progress.Value = 0
+    $item.PercentLabel.Text = '0%'
 
     $resolution = $script:CmbResolution.SelectedItem.Value
     $browser = $script:CmbBrowser.SelectedItem.Value
@@ -119,7 +462,7 @@ function Start-NextDownloadIfIdle {
         $argLine += @('-Browser', (ConvertTo-EscapedArgument $browser))
     }
 
-    Add-LogLine "`r`n==== 시작: $($item.Url) ===="
+    Add-LogLine "`r`n==== [정보] 시작: $($item.Url) ===="
 
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = 'powershell.exe'
@@ -157,10 +500,18 @@ function Test-CurrentDownloadFinished {
     if (!$script:CurrentProcess.HasExited) { return }
 
     $exitCode = $script:CurrentProcess.ExitCode
-    if ($script:CurrentRow) {
-        $script:CurrentRow.SubItems[1].Text = if ($exitCode -eq 0) { '완료' } else { '실패' }
+    $item = $script:CurrentItem
+    if ($item) {
+        if ($exitCode -eq 0) {
+            $item.Progress.Value = 100
+            Set-ItemState -Item $item -State '완료'
+            Add-LogLine "==== [완료] $($item.Title) ===="
+        }
+        else {
+            Set-ItemState -Item $item -State '실패'
+            Add-LogLine "==== [실패] $($item.Title) ===="
+        }
     }
-    Add-LogLine "==== $(if ($exitCode -eq 0) { '완료' } else { '실패' }): $($script:CurrentRow.Text) ===="
 
     foreach ($id in $script:CurrentSubscriptionIds) {
         Unregister-Event -SourceIdentifier $id -ErrorAction SilentlyContinue
@@ -168,7 +519,7 @@ function Test-CurrentDownloadFinished {
     $script:CurrentSubscriptionIds = @()
     $script:CurrentProcess.Dispose()
     $script:CurrentProcess = $null
-    $script:CurrentRow = $null
+    $script:CurrentItem = $null
     Start-NextDownloadIfIdle
 }
 
@@ -176,69 +527,103 @@ function Test-CurrentDownloadFinished {
 # UI
 # ---------------------------------------------------------------------------
 $form = New-Object System.Windows.Forms.Form
-$form.Text = 'dsdl'
+$form.Text = 'DSDL downloader'
 $form.StartPosition = 'CenterScreen'
-$form.ClientSize = New-Object System.Drawing.Size(680, 400)
-$form.MinimumSize = New-Object System.Drawing.Size(700, 300)
+$form.ClientSize = New-Object System.Drawing.Size(720, 520)
+$form.MinimumSize = New-Object System.Drawing.Size(536, 438)
+$form.BackColor = [System.Drawing.Color]::White
+$form.Font = $Font_UI
+if (Test-Path -LiteralPath $script:IconPath -PathType Leaf) {
+    try { $form.Icon = New-Object System.Drawing.Icon($script:IconPath) } catch { }
+}
 $script:Form = $form
 
+$M = 12
+
+# --- URL row ---
 $lblUrl = New-Object System.Windows.Forms.Label
 $lblUrl.Text = 'URL:'
-$lblUrl.Location = New-Object System.Drawing.Point(10, 15)
+$lblUrl.Font = $Font_Label
+$lblUrl.ForeColor = $C_Ink
 $lblUrl.AutoSize = $true
+$lblUrl.Location = New-Object System.Drawing.Point($M, 22)
 $form.Controls.Add($lblUrl)
 
-$txtUrl = New-Object System.Windows.Forms.TextBox
-$txtUrl.Location = New-Object System.Drawing.Point(50, 12)
-$txtUrl.Size = New-Object System.Drawing.Size(500, 24)
-$txtUrl.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Right
-$form.Controls.Add($txtUrl)
+$btnPaste = New-Object Dsdl.RoundButton
+$btnPaste.Text = [char]0xE8C8
+$btnPaste.Font = $Font_Icon
+$btnPaste.ForeColor = $C_Accent
+$btnPaste.Size = New-Object System.Drawing.Size(30, 30)
+$btnPaste.Location = New-Object System.Drawing.Point(($M + 44), 16)
+$form.Controls.Add($btnPaste)
 
-$btnAdd = New-Object System.Windows.Forms.Button
+$fldUrl = New-Object Dsdl.FieldBox
+$fldUrl.Height = 32
+$fldUrl.Location = New-Object System.Drawing.Point(($M + 80), 15)
+$fldUrl.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Right
+$fldUrl.Inner.Font = $Font_UI
+$form.Controls.Add($fldUrl)
+$txtUrl = $fldUrl.Inner
+
+$btnAdd = New-Object Dsdl.RoundButton
 $btnAdd.Text = '추가'
-$btnAdd.Location = New-Object System.Drawing.Point(560, 10)
-$btnAdd.Size = New-Object System.Drawing.Size(100, 28)
+$btnAdd.Primary = $true
+$btnAdd.Font = $Font_UIBold
+$btnAdd.Size = New-Object System.Drawing.Size(62, 32)
 $btnAdd.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Right
 $form.Controls.Add($btnAdd)
 
+# --- folder row ---
 $lblFolder = New-Object System.Windows.Forms.Label
-$lblFolder.Text = '다운로드 폴더:'
-$lblFolder.Location = New-Object System.Drawing.Point(10, 52)
+$lblFolder.Text = '다운로드 폴더'
+$lblFolder.Font = $Font_Label
+$lblFolder.ForeColor = $C_Ink
 $lblFolder.AutoSize = $true
+$lblFolder.Location = New-Object System.Drawing.Point($M, 58)
 $form.Controls.Add($lblFolder)
 
-$txtFolder = New-Object System.Windows.Forms.TextBox
-$txtFolder.Location = New-Object System.Drawing.Point(110, 49)
-$txtFolder.Size = New-Object System.Drawing.Size(360, 24)
-$txtFolder.ReadOnly = $true
-$txtFolder.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Right
-$form.Controls.Add($txtFolder)
+$fldFolder = New-Object Dsdl.FieldBox
+$fldFolder.Height = 28
+$fldFolder.Location = New-Object System.Drawing.Point(($M + 92), 54)
+$fldFolder.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Right
+$fldFolder.Inner.Font = $Font_UI
+$fldFolder.Inner.ReadOnly = $true
+$form.Controls.Add($fldFolder)
+$txtFolder = $fldFolder.Inner
 $script:TxtFolder = $txtFolder
 
-$btnBrowseFolder = New-Object System.Windows.Forms.Button
+$btnBrowseFolder = New-Object Dsdl.RoundButton
 $btnBrowseFolder.Text = '찾아보기'
-$btnBrowseFolder.Location = New-Object System.Drawing.Point(480, 48)
-$btnBrowseFolder.Size = New-Object System.Drawing.Size(85, 26)
+$btnBrowseFolder.Font = $Font_UI
+$btnBrowseFolder.ForeColor = $C_Ink
+$btnBrowseFolder.Size = New-Object System.Drawing.Size(72, 28)
 $btnBrowseFolder.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Right
 $form.Controls.Add($btnBrowseFolder)
 
-$btnOpenFolder = New-Object System.Windows.Forms.Button
-$btnOpenFolder.Text = '폴더 열기'
-$btnOpenFolder.Location = New-Object System.Drawing.Point(573, 48)
-$btnOpenFolder.Size = New-Object System.Drawing.Size(87, 26)
+$btnOpenFolder = New-Object Dsdl.RoundButton
+$btnOpenFolder.Text = [char]0xE838
+$btnOpenFolder.Font = $Font_Icon
+$btnOpenFolder.ForeColor = $C_Ink
+$btnOpenFolder.Size = New-Object System.Drawing.Size(30, 28)
 $btnOpenFolder.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Right
 $form.Controls.Add($btnOpenFolder)
 
+# --- settings row ---
 $lblResolution = New-Object System.Windows.Forms.Label
-$lblResolution.Text = '해상도:'
-$lblResolution.Location = New-Object System.Drawing.Point(10, 88)
+$lblResolution.Text = '해상도'
+$lblResolution.Font = $Font_Label
+$lblResolution.ForeColor = $C_Ink
 $lblResolution.AutoSize = $true
+$lblResolution.Location = New-Object System.Drawing.Point($M, 92)
 $form.Controls.Add($lblResolution)
 
 $cmbResolution = New-Object System.Windows.Forms.ComboBox
-$cmbResolution.Location = New-Object System.Drawing.Point(110, 85)
-$cmbResolution.Size = New-Object System.Drawing.Size(180, 24)
+$cmbResolution.Location = New-Object System.Drawing.Point(($M + 54), 88)
+$cmbResolution.Size = New-Object System.Drawing.Size(150, 24)
 $cmbResolution.DropDownStyle = 'DropDownList'
+$cmbResolution.FlatStyle = 'Flat'
+$cmbResolution.Font = $Font_UI
+$cmbResolution.BackColor = [System.Drawing.Color]::White
 $cmbResolution.DisplayMember = 'Display'
 @(
     [PSCustomObject]@{ Display = '최고화질 (제한 없음)'; Value = 'best' }
@@ -250,94 +635,148 @@ $form.Controls.Add($cmbResolution)
 $script:CmbResolution = $cmbResolution
 
 $lblBrowser = New-Object System.Windows.Forms.Label
-$lblBrowser.Text = 'Vimeo 로그인:'
-$lblBrowser.Location = New-Object System.Drawing.Point(310, 88)
+$lblBrowser.Text = 'Vimeo 로그인'
+$lblBrowser.Font = $Font_Label
+$lblBrowser.ForeColor = $C_Ink
 $lblBrowser.AutoSize = $true
+$lblBrowser.Location = New-Object System.Drawing.Point(($M + 224), 92)
 $form.Controls.Add($lblBrowser)
 
 $cmbBrowser = New-Object System.Windows.Forms.ComboBox
-$cmbBrowser.Location = New-Object System.Drawing.Point(400, 85)
-$cmbBrowser.Size = New-Object System.Drawing.Size(260, 24)
+$cmbBrowser.Location = New-Object System.Drawing.Point(($M + 320), 88)
+$cmbBrowser.Size = New-Object System.Drawing.Size(200, 24)
 $cmbBrowser.DropDownStyle = 'DropDownList'
+$cmbBrowser.FlatStyle = 'Flat'
+$cmbBrowser.Font = $Font_UI
+$cmbBrowser.BackColor = [System.Drawing.Color]::White
 $cmbBrowser.DisplayMember = 'Display'
 @(
-    [PSCustomObject]@{ Display = '자동 (저장된 쿠키 -> Whale -> Firefox)'; Value = 'auto' }
+    [PSCustomObject]@{ Display = '자동 (권장)'; Value = 'auto' }
+    [PSCustomObject]@{ Display = 'Chrome'; Value = 'chrome' }
+    [PSCustomObject]@{ Display = 'Edge'; Value = 'edge' }
     [PSCustomObject]@{ Display = 'Whale'; Value = 'whale' }
     [PSCustomObject]@{ Display = 'Firefox'; Value = 'firefox' }
 ) | ForEach-Object { $cmbBrowser.Items.Add($_) | Out-Null }
 $form.Controls.Add($cmbBrowser)
 $script:CmbBrowser = $cmbBrowser
 
-$lvQueue = New-Object System.Windows.Forms.ListView
-$lvQueue.Location = New-Object System.Drawing.Point(10, 120)
-$lvQueue.Size = New-Object System.Drawing.Size(650, 180)
-$lvQueue.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left -bor `
-    [System.Windows.Forms.AnchorStyles]::Right
-$lvQueue.View = 'Details'
-$lvQueue.FullRowSelect = $true
-$lvQueue.GridLines = $true
-$lvQueue.Columns.Add('URL', 520) | Out-Null
-$lvQueue.Columns.Add('상태', 110) | Out-Null
-$form.Controls.Add($lvQueue)
-$script:LvQueue = $lvQueue
+# --- queue card ---
+$queueCard = New-Object Dsdl.HeaderCard
+$queueCard.HeaderString = '다운로드 큐 (0)'
+$queueCard.Location = New-Object System.Drawing.Point($M, 124)
+$queueCard.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left -bor `
+    [System.Windows.Forms.AnchorStyles]::Right -bor [System.Windows.Forms.AnchorStyles]::Bottom
+$form.Controls.Add($queueCard)
+$script:QueueCard = $queueCard
 
-$btnToggleLog = New-Object System.Windows.Forms.Button
-$btnToggleLog.Text = '진행 로그 숨기기 ▼'
-$btnToggleLog.Location = New-Object System.Drawing.Point(10, 308)
-$btnToggleLog.Size = New-Object System.Drawing.Size(650, 26)
-$btnToggleLog.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Right
+$rowsHost = New-Object System.Windows.Forms.Panel
+$rowsHost.Location = New-Object System.Drawing.Point(2, 31)
+$rowsHost.AutoScroll = $true
+$rowsHost.BackColor = [System.Drawing.Color]::White
+$queueCard.Controls.Add($rowsHost)
+$script:RowsHost = $rowsHost
+
+# --- log toggle + card ---
+$btnToggleLog = New-Object System.Windows.Forms.Label
+$btnToggleLog.Text = '▾  진행 로그'
+$btnToggleLog.Font = $Font_UIBold
+$btnToggleLog.ForeColor = [System.Drawing.ColorTranslator]::FromHtml('#773309')
+$btnToggleLog.AutoSize = $true
+$btnToggleLog.Cursor = [System.Windows.Forms.Cursors]::Hand
+$btnToggleLog.Anchor = [System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Bottom
 $form.Controls.Add($btnToggleLog)
 $script:BtnToggleLog = $btnToggleLog
 
+$logCard = New-Object Dsdl.HeaderCard
+$logCard.HeaderString = ''
+$logCard.HeaderHeight = 1
+$logCard.Body = [System.Drawing.ColorTranslator]::FromHtml('#191715')
+$logCard.Border = [System.Drawing.ColorTranslator]::FromHtml('#382f29')
+$logCard.HeaderFill = [System.Drawing.ColorTranslator]::FromHtml('#191715')
+$logCard.Anchor = [System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Right -bor [System.Windows.Forms.AnchorStyles]::Bottom
+$form.Controls.Add($logCard)
+$script:LogCard = $logCard
+
 $rtbLog = New-Object System.Windows.Forms.RichTextBox
-$rtbLog.Location = New-Object System.Drawing.Point(10, 338)
-$rtbLog.Size = New-Object System.Drawing.Size(650, 180)
-$rtbLog.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left -bor `
-    [System.Windows.Forms.AnchorStyles]::Right
+$rtbLog.BorderStyle = 'None'
 $rtbLog.ReadOnly = $true
-$rtbLog.BackColor = [System.Drawing.Color]::Black
-$rtbLog.ForeColor = [System.Drawing.Color]::White
-$rtbLog.Font = New-Object System.Drawing.Font('Consolas', 9)
+$rtbLog.BackColor = [System.Drawing.ColorTranslator]::FromHtml('#191715')
+$rtbLog.ForeColor = [System.Drawing.ColorTranslator]::FromHtml('#f6f1ed')
+$rtbLog.Font = $Font_Log
 $rtbLog.WordWrap = $false
 $rtbLog.ScrollBars = 'Both'
-$form.Controls.Add($rtbLog)
+$logCard.Controls.Add($rtbLog)
 $script:RtbLog = $rtbLog
 
-# Vertical layout is computed explicitly here instead of leaning on Anchor
-# auto-resize, since mixing Anchor=Bottom with manually setting $form.Height
-# (or $form.Size, which includes the title bar/borders that ClientSize
-# excludes) is what previously clipped the right/bottom edges and broke the
-# log-collapse toggle. Only this function ever repositions these controls.
+# ---------------------------------------------------------------------------
+# Layout
+# ---------------------------------------------------------------------------
 $script:LogVisible = $true
 function Update-Layout {
-    $queueTop = 120
-    $queueHeight = 180
-    $gap = 6
-    $toggleHeight = 26
-    $logHeight = 180
-    $margin = 10
+    $w = $form.ClientSize.Width
+    $h = $form.ClientSize.Height
+    $m = 12
 
-    $toggleTop = $queueTop + $queueHeight + $gap
-    $script:BtnToggleLog.Location = New-Object System.Drawing.Point(10, $toggleTop)
+    $fldUrl.Width = $w - $fldUrl.Left - $m - 62 - 8
+    $btnAdd.Left = $w - $m - 62
+    $btnAdd.Top = 15
+
+    $btnOpenFolder.Left = $w - $m - 30
+    $btnOpenFolder.Top = 54
+    $btnBrowseFolder.Left = $btnOpenFolder.Left - 72 - 6
+    $btnBrowseFolder.Top = 54
+    $fldFolder.Width = $btnBrowseFolder.Left - 8 - $fldFolder.Left
+
+    $queueTop = 124
+    $logHeight = 150
+    $toggleH = 22
+    $gap = 6
 
     if ($script:LogVisible) {
-        $logTop = $toggleTop + $toggleHeight + $gap
-        $script:RtbLog.Location = New-Object System.Drawing.Point(10, $logTop)
-        $script:RtbLog.Visible = $true
-        $clientHeight = $logTop + $logHeight + $margin
+        $logCard.Visible = $true
+        $logCard.Left = $m
+        $logCard.Width = $w - $m * 2
+        $logCard.Height = $logHeight
+        $logCard.Top = $h - $m - $logHeight
+        $rtbLog.SetBounds(8, 8, $logCard.ClientSize.Width - 16, $logCard.ClientSize.Height - 16)
+        $script:BtnToggleLog.Left = $m + 2
+        $script:BtnToggleLog.Top = $logCard.Top - $toggleH
+        $script:BtnToggleLog.Text = '▾  진행 로그'
+        $queueBottom = $script:BtnToggleLog.Top - $gap
     }
     else {
-        $script:RtbLog.Visible = $false
-        $clientHeight = $toggleTop + $toggleHeight + $margin
+        $logCard.Visible = $false
+        $script:BtnToggleLog.Left = $m + 2
+        $script:BtnToggleLog.Top = $h - $m - $toggleH
+        $script:BtnToggleLog.Text = '▸  진행 로그'
+        $queueBottom = $script:BtnToggleLog.Top - $gap
     }
 
-    $script:Form.ClientSize = New-Object System.Drawing.Size($script:Form.ClientSize.Width, $clientHeight)
+    $queueCard.Left = $m
+    $queueCard.Width = $w - $m * 2
+    $queueCard.Top = $queueTop
+    $queueCard.Height = [Math]::Max(80, $queueBottom - $queueTop)
+
+    $rowsHost.SetBounds(2, 31, $queueCard.ClientSize.Width - 4, $queueCard.ClientSize.Height - 33)
+    foreach ($c in $rowsHost.Controls) { $c.Width = $rowsHost.ClientSize.Width }
 }
+
+$form.Add_Resize({ Update-Layout })
 
 $btnToggleLog.Add_Click({
         $script:LogVisible = !$script:LogVisible
-        $btnToggleLog.Text = if ($script:LogVisible) { '진행 로그 숨기기 ▼' } else { '진행 로그 보기 ▲' }
         Update-Layout
+    })
+
+$btnPaste.Add_Click({
+        try {
+            if ([System.Windows.Forms.Clipboard]::ContainsText()) {
+                $txtUrl.Text = [System.Windows.Forms.Clipboard]::GetText().Trim()
+                $txtUrl.Focus()
+                $txtUrl.SelectionStart = $txtUrl.TextLength
+            }
+        }
+        catch { }
     })
 
 $btnAdd.Add_Click({
@@ -376,7 +815,7 @@ $form.Add_FormClosing({
         }
     })
 
-# Apply saved settings to the controls now that they all exist.
+# Apply saved settings.
 $settings = Load-AppSettings
 $txtFolder.Text = $settings.DownloadDirectory
 $selectedResolution = $cmbResolution.Items | Where-Object { $_.Value -eq $settings.Resolution } | Select-Object -First 1
@@ -384,16 +823,31 @@ $cmbResolution.SelectedItem = if ($selectedResolution) { $selectedResolution } e
 $selectedBrowser = $cmbBrowser.Items | Where-Object { $_.Value -eq $settings.Browser } | Select-Object -First 1
 $cmbBrowser.SelectedItem = if ($selectedBrowser) { $selectedBrowser } else { $cmbBrowser.Items[0] }
 
+$form.Add_Shown({
+        Update-Layout
+        if (![string]::IsNullOrWhiteSpace($InitialUrl)) { [void](Add-DownloadToQueue -Url $InitialUrl) }
+    })
 Update-Layout
 
-# Drains the background process-output queue and checks for a finished
-# download, both on the UI thread, a few times a second.
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 150
 $timer.Add_Tick({
         $line = $null
         while ($global:DsdlLogQueue.TryDequeue([ref]$line)) {
             Add-LogLine $line
+            if ($script:CurrentItem) {
+                $mm = [regex]::Match($line, '\[download\]\s+([0-9]+(?:\.[0-9]+)?)%')
+                if ($mm.Success) {
+                    $p = [int][double]$mm.Groups[1].Value
+                    $script:CurrentItem.Progress.Value = $p
+                    $script:CurrentItem.PercentLabel.Text = "$p%"
+                }
+                $tt = [regex]::Match($line, '(?:\[download\] Destination:|\[Merger\] Merging formats into ")\s*(.+?)"?$')
+                if ($tt.Success) {
+                    $name = [IO.Path]::GetFileNameWithoutExtension($tt.Groups[1].Value.Trim())
+                    if ($name) { $script:CurrentItem.TitleLabel.Text = $name; $script:CurrentItem.Title = $name }
+                }
+            }
         }
         Test-CurrentDownloadFinished
     })

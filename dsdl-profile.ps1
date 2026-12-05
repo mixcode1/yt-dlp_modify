@@ -1,4 +1,4 @@
-# dsdl profile module and installer. Windows PowerShell 5.1 / PowerShell 7.
+﻿# dsdl profile module and installer. Windows PowerShell 5.1 / PowerShell 7.
 # Install: . .\dsdl-profile.ps1 -Install
 param([switch]$Install)
 
@@ -281,11 +281,17 @@ except Exception as exc:
             $cookieAttempts = @(@{ Mode = 'browser'; Name = $Browser })
         }
         else {
+            # Auto chain for general users: try with no cookies first (fast path),
+            # then a saved cookies file, then each common browser in turn. The
+            # browser order favors what most people use (Chrome/Edge) before the
+            # ones this project's original author prefers (Whale/Firefox).
             $cookieAttempts = @()
             if (!$isVimeo) { $cookieAttempts += @{ Mode = 'none'; Name = 'no cookies' } }
             if (Test-Path -LiteralPath $cookiesFile -PathType Leaf) {
                 $cookieAttempts += @{ Mode = 'file'; Name = 'saved cookies file' }
             }
+            $cookieAttempts += @{ Mode = 'browser'; Name = 'chrome' }
+            $cookieAttempts += @{ Mode = 'browser'; Name = 'edge' }
             $cookieAttempts += @{ Mode = 'browser'; Name = 'whale' }
             $cookieAttempts += @{ Mode = 'browser'; Name = 'firefox' }
         }

@@ -1,14 +1,20 @@
-﻿# One-shot setup for a fresh Windows computer: asks for the basic settings
-# (download folder / resolution / Vimeo login browser), installs/updates
-# Python, ffmpeg, Git, Deno and yt-dlp, installs the dsdl CLI profile (via
-# dsdl-profile.ps1 -Install), installs the dsdl GUI app, saves the chosen
-# settings for it, and adds a desktop shortcut.
-# Run from the folder this file is in: .\Install-DsdlApp.ps1
-# (or double-click install.bat in the same folder)
+﻿# Terminal setup for a fresh Windows computer. Double-click install.bat (or run
+# this file in PowerShell). Asks for the basic settings, installs the programs
+# dsdl needs, installs the dsdl CLI + GUI app, and adds a desktop shortcut.
+#
+# Programs installed (my pick for what dsdl actually needs):
+#   - ffmpeg  (required: merges video+audio, fixes codecs for Premiere/After Effects)
+#   - yt-dlp  (required: the downloader; standalone exe so its daily -U self-update works)
+#   - Deno    (required for YouTube: solves YouTube's JS / PO-token challenges)
+#   - Python + Playwright (optional: only for FrameRate.tv; asked, default No)
+# Git is intentionally NOT installed - a normal user doesn't need it (yt-dlp self-updates).
 param()
 
 $ErrorActionPreference = 'Continue'
+Add-Type -AssemblyName System.Windows.Forms -ErrorAction SilentlyContinue
+
 $sourceDirectory = $PSScriptRoot
+if ([string]::IsNullOrWhiteSpace($sourceDirectory)) { $sourceDirectory = (Get-Location).Path }
 $moduleDirectory = Join-Path $env:LOCALAPPDATA 'dsdl'
 $binDirectory = Join-Path $moduleDirectory 'bin'
 $settingsPath = Join-Path $moduleDirectory 'app-settings.json'
@@ -47,22 +53,50 @@ function Read-MenuChoice {
     return $Values[$DefaultIndex]
 }
 
+Write-Host ""
+Write-Host "==================================================" -ForegroundColor Cyan
+Write-Host "  DSDL downloader 설치" -ForegroundColor Cyan
+Write-Host "==================================================" -ForegroundColor Cyan
+
 Write-Host "`n== 1/6: 기본 설정 ==" -ForegroundColor Cyan
+
+# --- download folder (folder-browse dialog; Enter = default) ---
 $defaultDownloadDirectory = Join-Path ([Environment]::GetFolderPath('MyVideos')) 'yt-dlp'
-Write-Host "다운로드 폴더 (Enter = 기본값: $defaultDownloadDirectory)"
-$chosenFolder = Read-Host '폴더 경로'
-if ([string]::IsNullOrWhiteSpace($chosenFolder)) { $chosenFolder = $defaultDownloadDirectory }
+$chosenFolder = $defaultDownloadDirectory
+Write-Host "다운로드 폴더를 선택하세요. 잠시 후 '폴더 찾아보기' 창이 열립니다 (취소하면 기본값 사용)."
+Write-Host "기본값: $defaultDownloadDirectory" -ForegroundColor DarkGray
+$dialogShown = $false
+try {
+    $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+    $dlg.Description = '동영상을 저장할 폴더를 선택하세요'
+    if (Test-Path -LiteralPath $defaultDownloadDirectory) { $dlg.SelectedPath = $defaultDownloadDirectory }
+    $dialogShown = $true
+    if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK -and ![string]::IsNullOrWhiteSpace($dlg.SelectedPath)) {
+        $chosenFolder = $dlg.SelectedPath
+    }
+}
+catch { }
+if (!$dialogShown) {
+    $typed = Read-Host "폴더 경로 (Enter = 기본값)"
+    if (![string]::IsNullOrWhiteSpace($typed)) { $chosenFolder = $typed }
+}
 New-Item -ItemType Directory -Path $chosenFolder -Force -ErrorAction SilentlyContinue | Out-Null
+Write-Host "다운로드 폴더: $chosenFolder" -ForegroundColor Green
 
 Write-Host "`n기본 해상도:"
 $chosenResolution = Read-MenuChoice -Prompt '선택 (Enter = 1)' `
     -Options @('최고화질 (제한 없음)', '1080p 이하', '720p 이하', '480p 이하') `
     -Values @('best', '1080', '720', '480') -DefaultIndex 0
 
-Write-Host "`nVimeo 로그인 브라우저:"
+Write-Host "`nVimeo 로그인 브라우저 (로그인이 필요한 영상에서 이 브라우저의 쿠키를 사용):"
 $chosenBrowser = Read-MenuChoice -Prompt '선택 (Enter = 1)' `
-    -Options @('자동 (저장된 쿠키 -> Whale -> Firefox)', 'Whale', 'Firefox') `
-    -Values @('auto', 'whale', 'firefox') -DefaultIndex 0
+    -Options @('자동 (권장)', 'Chrome', 'Edge', 'Whale', 'Firefox') `
+    -Values @('auto', 'chrome', 'edge', 'whale', 'firefox') -DefaultIndex 0
+
+Write-Host "`nFrameRate.tv 지원을 추가할까요? (Python + Playwright 설치, 시간이 오래 걸림)"
+$frameRateChoice = Read-MenuChoice -Prompt '선택 (Enter = 2)' `
+    -Options @('예 - 설치', '아니오 - 건너뜀') -Values @('yes', 'no') -DefaultIndex 1
+$installPython = ($frameRateChoice -eq 'yes')
 
 try {
     @{
@@ -76,45 +110,24 @@ catch {
     $results['설정'] = "저장 실패: $($_.Exception.Message)"
 }
 
-Write-Host "`n== 2/6: 기본 프로그램 설치/업데이트 ==" -ForegroundColor Cyan
+Write-Host "`n== 2/6: 필요한 프로그램 설치/업데이트 ==" -ForegroundColor Cyan
 
-# --- winget ---
 $winget = Get-Command winget -ErrorAction SilentlyContinue
 if (!$winget) {
-    Write-Warning 'winget이 없습니다. Microsoft Store에서 "앱 설치 관리자"를 설치한 뒤 다시 실행하면 Python/ffmpeg를 자동으로 받습니다. 지금은 두 프로그램 설치를 건너뜁니다.'
+    Write-Warning 'winget이 없습니다. ffmpeg / Deno는 직접 다운로드로 설치를 시도합니다. (Microsoft Store의 "앱 설치 관리자"를 설치하면 더 매끄럽습니다.)'
 }
 
-# --- Python ---
-if ($winget) {
+# --- ffmpeg (required) ---
+Write-Host '[설치] ffmpeg...' -ForegroundColor DarkGray
+$ffmpegReady = [bool](Get-Command ffmpeg -ErrorAction SilentlyContinue)
+if (!$ffmpegReady -and $winget) {
     try {
-        Write-Host '[설치] Python...' -ForegroundColor DarkGray
-        & winget install --id Python.Python.3.12 -e --silent --accept-package-agreements --accept-source-agreements 2>&1 | Out-Null
-        & winget upgrade --id Python.Python.3.12 --silent --accept-package-agreements --accept-source-agreements 2>&1 | Out-Null
-        $results['Python'] = 'winget으로 설치/업데이트 시도 완료'
-    }
-    catch {
-        $results['Python'] = "실패: $($_.Exception.Message)"
-    }
-}
-else {
-    $results['Python'] = 'winget 없음 - 건너뜀 (py -m pip install playwright 등 FrameRate 기능에만 필요)'
-}
-
-# --- ffmpeg ---
-$ffmpegReady = $false
-if ($winget) {
-    try {
-        Write-Host '[설치] ffmpeg...' -ForegroundColor DarkGray
         & winget install --id Gyan.FFmpeg -e --silent --accept-package-agreements --accept-source-agreements 2>&1 | Out-Null
-        & winget upgrade --id Gyan.FFmpeg --silent --accept-package-agreements --accept-source-agreements 2>&1 | Out-Null
-        if (Get-Command ffmpeg -ErrorAction SilentlyContinue) {
-            $ffmpegReady = $true
-            $results['ffmpeg'] = 'winget으로 설치/업데이트 완료'
-        }
+        $ffmpegReady = [bool](Get-Command ffmpeg -ErrorAction SilentlyContinue)
     }
     catch { }
 }
-if (!$ffmpegReady -and !(Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+if (!$ffmpegReady) {
     try {
         Write-Host '[설치] ffmpeg (직접 다운로드)...' -ForegroundColor DarkGray
         $zipPath = Join-Path $env:TEMP 'ffmpeg-dsdl.zip'
@@ -129,66 +142,43 @@ if (!$ffmpegReady -and !(Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
         Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath $extractDir -Recurse -Force -ErrorAction SilentlyContinue
         Add-ToUserPath -Directory $binDirectory
+        $ffmpegReady = $true
         $results['ffmpeg'] = "직접 다운로드로 설치 완료 ($binDirectory)"
     }
     catch {
         $results['ffmpeg'] = "실패: $($_.Exception.Message)"
     }
 }
-elseif (!$results.Contains('ffmpeg')) {
-    $results['ffmpeg'] = '이미 설치되어 있음'
-}
+if ($ffmpegReady -and !$results.Contains('ffmpeg')) { $results['ffmpeg'] = '설치/확인 완료' }
 
-# --- Git (needed to git pull/push updates to this project) ---
-if ($winget) {
-    try {
-        Write-Host '[설치] Git...' -ForegroundColor DarkGray
-        & winget install --id Git.Git -e --silent --accept-package-agreements --accept-source-agreements 2>&1 | Out-Null
-        & winget upgrade --id Git.Git --silent --accept-package-agreements --accept-source-agreements 2>&1 | Out-Null
-        $results['Git'] = 'winget으로 설치/업데이트 시도 완료'
-    }
-    catch {
-        $results['Git'] = "실패: $($_.Exception.Message)"
-    }
-}
-else {
-    $results['Git'] = 'winget 없음 - 건너뜀 (https://git-scm.com/download/win 에서 직접 설치 가능)'
-}
-
-# --- Deno (yt-dlp uses it to solve YouTube's JS signature/PO token challenges) ---
+# --- Deno (required for YouTube) ---
+Write-Host '[설치] Deno...' -ForegroundColor DarkGray
 if (Get-Command deno -ErrorAction SilentlyContinue) {
     $results['Deno'] = '이미 설치되어 있음'
 }
-elseif ($winget) {
-    try {
-        Write-Host '[설치] Deno...' -ForegroundColor DarkGray
-        & winget install --id DenoLand.Deno -e --silent --accept-package-agreements --accept-source-agreements 2>&1 | Out-Null
-        & winget upgrade --id DenoLand.Deno --silent --accept-package-agreements --accept-source-agreements 2>&1 | Out-Null
-        if (Get-Command deno -ErrorAction SilentlyContinue) {
-            $results['Deno'] = 'winget으로 설치 완료'
+else {
+    $denoOk = $false
+    if ($winget) {
+        try {
+            & winget install --id DenoLand.Deno -e --silent --accept-package-agreements --accept-source-agreements 2>&1 | Out-Null
+            $denoOk = [bool](Get-Command deno -ErrorAction SilentlyContinue)
         }
-        else {
-            throw 'winget 설치 후에도 deno 명령을 찾을 수 없습니다.'
+        catch { }
+    }
+    if (!$denoOk) {
+        try {
+            Write-Host '[설치] Deno (직접 설치 스크립트)...' -ForegroundColor DarkGray
+            $env:DENO_INSTALL = Join-Path $moduleDirectory 'deno'
+            Invoke-WebRequest -Uri 'https://deno.land/install.ps1' -UseBasicParsing | Invoke-Expression
+            Add-ToUserPath -Directory (Join-Path $env:DENO_INSTALL 'bin')
+            $denoOk = $true
         }
+        catch { }
     }
-    catch {
-        $results['Deno'] = "winget 실패, 직접 설치로 재시도: $($_.Exception.Message)"
-    }
-}
-if (!$results.Contains('Deno') -or $results['Deno'] -like 'winget 실패*') {
-    try {
-        Write-Host '[설치] Deno (직접 설치 스크립트)...' -ForegroundColor DarkGray
-        $env:DENO_INSTALL = Join-Path $env:LOCALAPPDATA 'dsdl\deno'
-        Invoke-WebRequest -Uri 'https://deno.land/install.ps1' -UseBasicParsing | Invoke-Expression
-        Add-ToUserPath -Directory (Join-Path $env:DENO_INSTALL 'bin')
-        $results['Deno'] = "직접 설치 스크립트로 설치 완료 ($env:DENO_INSTALL\bin)"
-    }
-    catch {
-        $results['Deno'] = "실패: $($_.Exception.Message) - YouTube 다운로드 시 JS 챌린지 해결이 안 될 수 있습니다."
-    }
+    $results['Deno'] = if ($denoOk) { '설치 완료' } else { '실패 - YouTube 다운로드 시 JS 챌린지 해결이 안 될 수 있습니다.' }
 }
 
-# --- yt-dlp (standalone exe, so dsdl's daily "-U" self-update keeps working) ---
+# --- yt-dlp (required) ---
 try {
     Write-Host '[설치] yt-dlp...' -ForegroundColor DarkGray
     $ytdlpPath = Join-Path $binDirectory 'yt-dlp.exe'
@@ -198,6 +188,35 @@ try {
 }
 catch {
     $results['yt-dlp'] = "실패: $($_.Exception.Message)"
+}
+
+# --- Python + Playwright (optional, FrameRate only) ---
+if ($installPython) {
+    Write-Host '[설치] Python...' -ForegroundColor DarkGray
+    if ($winget) {
+        try {
+            & winget install --id Python.Python.3.12 -e --silent --accept-package-agreements --accept-source-agreements 2>&1 | Out-Null
+        }
+        catch { }
+    }
+    $pythonCommand = Get-Command 'py' -ErrorAction SilentlyContinue
+    if ($pythonCommand) {
+        try {
+            Write-Host '[설치] Playwright (시간이 걸립니다)...' -ForegroundColor DarkGray
+            & $pythonCommand.Source -m pip install --quiet playwright 2>&1 | Out-Null
+            & $pythonCommand.Source -m playwright install chromium 2>&1 | Out-Null
+            $results['Python/Playwright'] = '설치 완료 (FrameRate 지원)'
+        }
+        catch {
+            $results['Python/Playwright'] = "실패: $($_.Exception.Message)"
+        }
+    }
+    else {
+        $results['Python/Playwright'] = '실패 - Python을 찾지 못했습니다.'
+    }
+}
+else {
+    $results['Python/Playwright'] = '건너뜀 (FrameRate 지원 선택 안 함)'
 }
 
 Write-Host "`n== 3/6: dsdl CLI 설치 ==" -ForegroundColor Cyan
@@ -221,6 +240,10 @@ try {
         if ($parseErrors.Count -gt 0) { throw "$file 문법 오류: $($parseErrors | Out-String)" }
         Copy-Item -LiteralPath $src -Destination (Join-Path $moduleDirectory $file) -Force -ErrorAction Stop
     }
+    $iconSrc = Join-Path $sourceDirectory 'dsdl.ico'
+    if (Test-Path -LiteralPath $iconSrc -PathType Leaf) {
+        Copy-Item -LiteralPath $iconSrc -Destination (Join-Path $moduleDirectory 'dsdl.ico') -Force -ErrorAction SilentlyContinue
+    }
     $results['dsdl 앱 파일'] = '설치 완료'
 }
 catch {
@@ -230,6 +253,7 @@ catch {
 Write-Host "`n== 5/6: 바탕화면 바로가기 생성 ==" -ForegroundColor Cyan
 try {
     $appPath = Join-Path $moduleDirectory 'DsdlApp.ps1'
+    $iconPath = Join-Path $moduleDirectory 'dsdl.ico'
     $desktop = [Environment]::GetFolderPath('Desktop')
     $shortcutPath = Join-Path $desktop 'dsdl.lnk'
     $shell = New-Object -ComObject WScript.Shell
@@ -237,7 +261,7 @@ try {
     $shortcut.TargetPath = (Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe')
     $shortcut.Arguments = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$appPath`""
     $shortcut.WorkingDirectory = $moduleDirectory
-    $shortcut.IconLocation = 'powershell.exe,0'
+    if (Test-Path -LiteralPath $iconPath -PathType Leaf) { $shortcut.IconLocation = $iconPath } else { $shortcut.IconLocation = 'powershell.exe,0' }
     $shortcut.Save()
     $results['바로가기'] = $shortcutPath
 }
@@ -249,4 +273,5 @@ Write-Host "`n== 6/6: 결과 ==" -ForegroundColor Cyan
 foreach ($key in $results.Keys) {
     Write-Host ("- {0}: {1}" -f $key, $results[$key])
 }
-Write-Host "`n새 PowerShell 창을 열어야 PATH 변경이 완전히 적용됩니다. 바탕화면의 'dsdl' 바로가기로 앱을 실행하세요." -ForegroundColor Green
+Write-Host "`n설치가 끝났습니다. 새 PowerShell 창을 열면 PATH 변경이 완전히 적용됩니다." -ForegroundColor Green
+Write-Host "바탕화면의 'dsdl' 바로가기로 앱을 실행하거나, 새 창에서  dsdl `"URL`"  로 바로 받을 수 있습니다." -ForegroundColor Green

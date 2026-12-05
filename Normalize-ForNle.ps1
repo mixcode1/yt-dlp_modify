@@ -1,4 +1,4 @@
-# Checks whether a downloaded video is already safe to import into
+﻿# Checks whether a downloaded video is already safe to import into
 # Premiere Pro / After Effects (H.264 video, AAC audio, yuv420p, constant
 # frame rate). If not, re-encodes it in place with ffmpeg.
 # Called by dsdl via yt-dlp's "--exec after_move:...".

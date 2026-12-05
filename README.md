@@ -6,7 +6,7 @@ Windows PowerShell용 `dsdl` 다운로드 프로필과, 그걸 감싼 큐 기반
 dsdl "https://vimeo.com/..."
 ```
 
-## 새 컴퓨터에 전체 설치 (Python/ffmpeg/Git/Deno/yt-dlp 포함)
+## 새 컴퓨터에 전체 설치 (ffmpeg / Deno / yt-dlp 포함)
 
 이 저장소 전체를 받은 뒤, 그 폴더에서 `install.bat`을 더블클릭하거나(파워쉘 창을 직접 열 필요 없음),
 파워쉘에서 직접:
@@ -16,20 +16,33 @@ dsdl "https://vimeo.com/..."
 ```
 
 이 한 번으로:
-- 다운로드 폴더 / 기본 해상도 / Vimeo 로그인 브라우저를 물어보고 `app-settings.json`에 저장
+- 다운로드 폴더(폴더 찾아보기 창) / 기본 해상도 / Vimeo 로그인 브라우저를 물어보고 `app-settings.json`에 저장
   (GUI 앱이 처음 켜질 때부터 이 값으로 시작함)
-- winget으로 Python, ffmpeg, Git, Deno를 설치/업데이트 (winget이 없으면 ffmpeg/Deno는 직접
-  다운로드로 대체; Deno는 yt-dlp가 YouTube의 JS 챌린지를 푸는 데 필요함)
-- yt-dlp 최신 standalone exe를 받아 PATH에 추가 (`-U` 자동 업데이트가 되도록 pip 대신 exe로 설치)
+- dsdl에 꼭 필요한 프로그램을 설치/업데이트 (winget 사용, 없으면 직접 다운로드로 대체):
+  - **ffmpeg** (영상+오디오 병합, 프리미어/애펙 호환 코덱 변환)
+  - **Deno** (yt-dlp가 YouTube의 JS / PO-token 챌린지를 푸는 데 필요)
+  - **yt-dlp** 최신 standalone exe를 PATH에 추가 (`-U` 자동 업데이트가 되도록 pip 대신 exe로)
+  - (선택) **Python + Playwright** — FrameRate.tv 지원용. 설치 중 물어보며 기본값은 "건너뜀"
+  - Git은 설치하지 않음 (일반 사용자는 필요 없음, yt-dlp가 스스로 업데이트함)
 - `dsdl` CLI 명령 설치 (PowerShell 프로필에 로더 추가)
-- `DsdlApp.ps1` GUI 앱 설치 + 바탕화면에 `dsdl` 바로가기 생성
+- `DsdlApp.ps1` GUI 앱 설치 + 바탕화면에 `dsdl` 바로가기 생성(앱 아이콘 포함)
 
 끝나면 새 PowerShell 창을 열어 `dsdl "URL"`로 바로 쓰거나, 바탕화면 `dsdl` 바로가기로 GUI 앱을 쓸 수 있다.
 
-`install.bat`은 그냥 `powershell.exe -ExecutionPolicy Bypass -File Install-DsdlApp.ps1`을 대신
-실행해주는 배치 파일이다 (진짜 컴파일된 .exe는 아님 - 이 저장소를 관리하는 샌드박스에서는
-PowerShell/컴파일러를 직접 실행해볼 수 없어서 만들어서 검증할 방법이 없음). 더블클릭만으로
-설치를 시작할 수 있다는 점은 동일하다.
+`install.bat`은 `powershell.exe -ExecutionPolicy Bypass -File Install-DsdlApp.ps1`을 대신 실행해주는
+배치 파일이다. 더블클릭만으로 터미널 설치가 시작된다.
+
+## Vimeo 로그인 브라우저
+
+로그인이 필요한 영상은 브라우저에 저장된 로그인 쿠키를 사용한다. `자동 (권장)`은 저장된 쿠키 파일 →
+Chrome → Edge → Whale → Firefox 순으로 시도하고, 특정 브라우저를 직접 고를 수도 있다. 한 번
+성공하면 그 쿠키가 파일(`%LOCALAPPDATA%\dsdl\browser-cookies.txt`)에 저장되어 다음부터는 브라우저를
+켜두지 않아도 된다.
+
+## 앱 아이콘
+
+`dsdl.ico`는 `Make-Icon.ps1`로 생성한다(오렌지 그라데이션 둥근 사각형 + 흰 다운로드 아이콘). 색/모양을
+바꾸려면 그 스크립트를 수정하고 `.\Make-Icon.ps1`을 다시 실행하면 된다.
 
 ## GUI 앱 (`DsdlApp.ps1`)
 

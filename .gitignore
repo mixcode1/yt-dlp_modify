@@ -1,0 +1,6 @@
+# User-specific settings written by the app/installer at runtime
+app-settings.json
+
+# Build artifacts
+*.exe
+bin/
