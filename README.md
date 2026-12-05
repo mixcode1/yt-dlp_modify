@@ -1,20 +1,40 @@
 # yt-dlp_modify
 
-Windows PowerShell용 `dsdl` 다운로드 프로필.
+Windows PowerShell용 `dsdl` 다운로드 프로필과, 그걸 감싼 큐 기반 GUI 앱.
 
 ```powershell
 dsdl "https://vimeo.com/..."
 ```
 
-## 설치
+## 새 컴퓨터에 전체 설치 (Python/ffmpeg/yt-dlp 포함)
 
-`dsdl-profile.ps1`과 `Normalize-ForNle.ps1`을 같은 폴더에 받은 뒤:
+이 저장소 전체를 받은 뒤, 그 폴더에서:
+
+```powershell
+.\Install-DsdlApp.ps1
+```
+
+이 한 번으로:
+- winget으로 Python, ffmpeg를 설치/업데이트 (winget이 없으면 ffmpeg는 직접 다운로드로 대체)
+- yt-dlp 최신 standalone exe를 받아 PATH에 추가 (`-U` 자동 업데이트가 되도록 pip 대신 exe로 설치)
+- `dsdl` CLI 명령 설치 (PowerShell 프로필에 로더 추가)
+- `DsdlApp.ps1` GUI 앱 설치 + 바탕화면에 `dsdl` 바로가기 생성
+
+끝나면 새 PowerShell 창을 열어 `dsdl "URL"`로 바로 쓰거나, 바탕화면 `dsdl` 바로가기로 GUI 앱을 쓸 수 있다.
+
+## GUI 앱 (`DsdlApp.ps1`)
+
+- URL을 붙여넣고 추가하면 큐에 쌓여서 한 번에 하나씩 순서대로 다운로드된다 (다운로드 중에도 URL 추가 가능)
+- 다운로드 폴더 변경/열기, 해상도(최고화질/1080p/720p/480p), Vimeo 로그인 브라우저 설정 - 재시작해도 저장됨
+- 하단에 접고 펼 수 있는 콘솔 스타일 로그 창으로 진행 상황 실시간 확인
+- 내부적으로 `dsdl-profile.ps1`의 `dsdl` 함수를 그대로 호출한다 (쿠키 체인, 코덱 보정 로직 중복 없음)
+
+CLI만 쓰려면 기존처럼 `dsdl-profile.ps1`과 `Normalize-ForNle.ps1`만 받아서:
 
 ```powershell
 . .\dsdl-profile.ps1 -Install
 ```
 
-PowerShell 프로필에 로더가 추가되어, 새 PowerShell 창을 열면 바로 `dsdl` 명령을 쓸 수 있다.
 (`yt-dlp`, `ffmpeg`가 PATH에 있어야 한다.)
 
 ## 이번에 고친 것 (Vimeo)

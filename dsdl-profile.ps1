@@ -8,7 +8,12 @@ function dsdl {
         [Parameter(Mandatory = $true, Position = 0)]
         [string]$Url,
         [string]$DownloadDirectory = 'E:\yt_download',
-        [string]$Browser
+        [string]$Browser,
+        # Caps video height (e.g. '1080', '720'). Omit this parameter entirely to
+        # keep each site's old default (YouTube capped at 1080, everything else
+        # uncapped). Pass '' or 'best' explicitly to remove the cap everywhere,
+        # including YouTube.
+        [string]$MaxHeight
     )
 
     try {
@@ -206,15 +211,33 @@ except Exception as exc:
             $targetHost.EndsWith('.youtube.com') -or $targetHost -eq 'youtube-nocookie.com' -or
             $targetHost.EndsWith('.youtube-nocookie.com')
         )
-        if ($isYouTube) { $formatSelector = 'bv[height<=1080]+ba/b[height<=1080]' }
+        # Height cap: only overrides a site's default when the caller actually
+        # passed -MaxHeight (even as '' or 'best', meaning "no cap"). Not
+        # passing it at all keeps each site's original default below.
+        $heightWasSpecified = $PSBoundParameters.ContainsKey('MaxHeight')
+        $explicitHeight = $null
+        if ($heightWasSpecified -and ![string]::IsNullOrWhiteSpace($MaxHeight) -and $MaxHeight -ne 'best') {
+            $explicitHeight = $MaxHeight
+        }
+
+        if ($isYouTube) {
+            $youTubeHeight = if ($heightWasSpecified) { $explicitHeight } else { '1080' }
+            $formatSelector = if ($youTubeHeight) { "bv[height<=$youTubeHeight]+ba/b[height<=$youTubeHeight]" } else { 'bv+ba/b' }
+        }
         elseif ($isVimeo) {
             # Prefer H.264 video + AAC audio so Premiere/After Effects can import
             # the file as-is. Falls back to whatever is available otherwise;
             # Normalize-ForNle.ps1 catches anything still incompatible below.
-            $formatSelector = "bv*[vcodec~='^(avc1|h264)']+ba[acodec~='^(mp4a|aac)']/b[vcodec~='^(avc1|h264)']/bv*+ba/b"
+            $heightFilter = if ($explicitHeight) { "[height<=$explicitHeight]" } else { '' }
+            $formatSelector = "bv*[vcodec~='^(avc1|h264)']$heightFilter+ba[acodec~='^(mp4a|aac)']/b[vcodec~='^(avc1|h264)']$heightFilter/bv*$heightFilter+ba/b"
         }
         elseif ($targetHost -eq 'videocon.io' -or $targetHost.EndsWith('.videocon.io')) {
-            $formatSelector = 'bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b'
+            $heightFilter = if ($explicitHeight) { "[height<=$explicitHeight]" } else { '' }
+            $formatSelector = "bv*[ext=mp4]$heightFilter+ba[ext=m4a]/b[ext=mp4]$heightFilter/bv*$heightFilter+ba/b"
+        }
+        else {
+            $heightFilter = if ($explicitHeight) { "[height<=$explicitHeight]" } else { '' }
+            $formatSelector = "bv*$heightFilter+ba/b"
         }
 
         $downloadArgs = @(
