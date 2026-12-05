@@ -7,7 +7,7 @@ function dsdl {
     param(
         [Parameter(Mandatory = $true, Position = 0)]
         [string]$Url,
-        [string]$DownloadDirectory = 'E:\yt_download',
+        [string]$DownloadDirectory = 'F:\youtube_dl',
         [string]$Browser,
         # Caps video height (e.g. '1080', '720'). Omit this parameter entirely to
         # keep each site's old default (YouTube capped at 1080, everything else
