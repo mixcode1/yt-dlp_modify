@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# dsdl: URL의 사이트에 맞는 yt-dlp 프로필을 자동으로 골라서 다운로드한다.
+# 사용법: dsdl "URL" [추가 yt-dlp 옵션...]
+set -euo pipefail
+
+PROFILE_DIR="${YTDLP_PROFILE_DIR:-$HOME/.config/yt-dlp/profiles}"
+STATE_DIR="${YTDLP_PROFILE_DIR:-$HOME/.config/yt-dlp}"
+COMMON_CONF="$PROFILE_DIR/common.conf"
+
+if [[ $# -lt 1 ]]; then
+  echo "사용법: dsdl <URL> [yt-dlp 옵션...]" >&2
+  exit 1
+fi
+
+URL="$1"; shift
+
+case "$URL" in
+  *vimeo.com*)              SITE=vimeo ;;
+  *youtube.com*|*youtu.be*) SITE=youtube ;;
+  *)                        SITE="" ;;
+esac
+
+CONF="$COMMON_CONF"
+if [[ -n "$SITE" && -f "$PROFILE_DIR/$SITE.conf" ]]; then
+  CONF="$PROFILE_DIR/$SITE.conf"
+fi
+
+# Vimeo 등은 추출 로직이 자주 바뀌어 yt-dlp가 오래되면 다운로드가 깨지는 경우가 많다.
+# 하루에 한 번만 자동으로 최신 버전 확인/업데이트를 시도한다 (실패해도 다운로드는 계속 진행).
+mkdir -p "$STATE_DIR"
+LAST_CHECK="$STATE_DIR/.last_update_check"
+now=$(date +%s)
+last=0
+[[ -f "$LAST_CHECK" ]] && last=$(cat "$LAST_CHECK" 2>/dev/null || echo 0)
+if (( now - last > 86400 )); then
+  echo "[dsdl] yt-dlp 최신 버전 확인 중..."
+  yt-dlp -U >/dev/null 2>&1 || true
+  echo "$now" > "$LAST_CHECK"
+fi
+
+if [[ -f "$CONF" ]]; then
+  echo "[dsdl] 프로필: $CONF"
+  exec yt-dlp --config-locations "$CONF" "$@" "$URL"
+else
+  echo "[dsdl] 프로필 없음, 기본 설정으로 다운로드"
+  exec yt-dlp "$@" "$URL"
+fi
