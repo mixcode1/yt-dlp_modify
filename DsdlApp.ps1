@@ -231,15 +231,22 @@ $C_Ink    = [System.Drawing.ColorTranslator]::FromHtml('#27221f')
 $C_Muted  = [System.Drawing.ColorTranslator]::FromHtml('#65584f')
 $C_Accent = [System.Drawing.ColorTranslator]::FromHtml('#b8430b')
 $C_Media  = [System.Drawing.ColorTranslator]::FromHtml('#9b4315')
-$C_RowAlt = [System.Drawing.ColorTranslator]::FromHtml('#fffbf7')
+$C_RowAlt = [System.Drawing.ColorTranslator]::FromHtml('#fbe4d2')   # stronger alternating row tint
+$C_Row    = [System.Drawing.Color]::White
+$C_RowLine = [System.Drawing.ColorTranslator]::FromHtml('#ecd6c4')  # row separator
+$C_Del    = [System.Drawing.ColorTranslator]::FromHtml('#d64545')   # delete X
+$C_ComboBg = [System.Drawing.ColorTranslator]::FromHtml('#f4ebe2')  # dropdown fill so the region is visible
 
 $Font_UI     = New-Object System.Drawing.Font('Malgun Gothic', 9.5)
 $Font_UIBold = New-Object System.Drawing.Font('Malgun Gothic', 9.5, [System.Drawing.FontStyle]::Bold)
 $Font_Label  = New-Object System.Drawing.Font('Malgun Gothic', 9.5, [System.Drawing.FontStyle]::Bold)
 $Font_Pill   = New-Object System.Drawing.Font('Malgun Gothic', 8.5, [System.Drawing.FontStyle]::Bold)
 $Font_Name   = New-Object System.Drawing.Font('Malgun Gothic', 9.5)
+$Font_Head   = New-Object System.Drawing.Font('Malgun Gothic', 8.5, [System.Drawing.FontStyle]::Bold)
+$Font_Small  = New-Object System.Drawing.Font('Malgun Gothic', 8.5, [System.Drawing.FontStyle]::Bold)
 $Font_Log    = New-Object System.Drawing.Font('Consolas', 9)
 $Font_Icon   = New-Object System.Drawing.Font('Segoe MDL2 Assets', 10)
+$Font_Del    = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
 
 # ---------------------------------------------------------------------------
 # Windows command-line argument quoting (CommandLineToArgvW rules).
@@ -343,23 +350,89 @@ function Set-ItemState {
 
 function Update-QueueHeader {
     $count = $script:RowsHost.Controls.Count
-    $script:QueueCard.HeaderString = "다운로드 큐 ($count)"
+    $script:QueueCard.HeaderString = "Download Queue ($count)"
     $script:QueueCard.Invalidate()
+}
+
+function Set-RowSurface {
+    param($Item, $Color)
+    $Item.Row.BackColor = $Color
+    foreach ($c in @($Item.Media, $Item.TitleLabel, $Item.PercentLabel, $Item.DeleteButton)) {
+        if ($c) { $c.BackColor = $Color }
+    }
+    $Item.Pill.BackColor = $Color
+    $Item.Progress.BackColor = $Color
+    $Item.Pill.Invalidate(); $Item.Progress.Invalidate(); $Item.Row.Invalidate($true)
+}
+
+# Re-apply alternating row colors in visual (top-to-bottom) order.
+function Update-RowStripes {
+    $rows = @($script:RowsHost.Controls | Sort-Object { $_.Top })
+    for ($i = 0; $i -lt $rows.Count; $i++) {
+        $it = $rows[$i].Tag
+        if ($it) {
+            $col = if ($i % 2 -eq 1) { $C_RowAlt } else { $C_Row }
+            Set-RowSurface -Item $it -Color $col
+        }
+    }
+}
+
+function Remove-QueueItem {
+    param($Item)
+    if ($script:CurrentItem -and $script:CurrentItem.Id -eq $Item.Id) {
+        if ($script:CurrentProcess -and !$script:CurrentProcess.HasExited) {
+            try { $script:CurrentProcess.Kill() } catch { }
+        }
+        foreach ($id in $script:CurrentSubscriptionIds) { Unregister-Event -SourceIdentifier $id -ErrorAction SilentlyContinue }
+        $script:CurrentSubscriptionIds = @()
+        if ($script:CurrentProcess) { try { $script:CurrentProcess.Dispose() } catch { }; $script:CurrentProcess = $null }
+        $script:CurrentItem = $null
+    }
+    if ($script:Pending.Count -gt 0) {
+        $remaining = @($script:Pending.ToArray() | Where-Object { $_.Id -ne $Item.Id })
+        $script:Pending.Clear()
+        foreach ($r in $remaining) { $script:Pending.Enqueue($r) }
+    }
+    $script:RowsHost.Controls.Remove($Item.Row)
+    $Item.Row.Dispose()
+    Update-RowStripes
+    Update-QueueHeader
+    Start-NextDownloadIfIdle
+}
+
+function Clear-Queue {
+    if ($script:CurrentProcess -and !$script:CurrentProcess.HasExited) {
+        try { $script:CurrentProcess.Kill() } catch { }
+    }
+    foreach ($id in $script:CurrentSubscriptionIds) { Unregister-Event -SourceIdentifier $id -ErrorAction SilentlyContinue }
+    $script:CurrentSubscriptionIds = @()
+    if ($script:CurrentProcess) { try { $script:CurrentProcess.Dispose() } catch { }; $script:CurrentProcess = $null }
+    $script:CurrentItem = $null
+    $script:Pending.Clear()
+    $script:RowsHost.Controls.Clear()
+    Update-QueueHeader
 }
 
 function New-QueueRow {
     param([string]$Url, [string]$Title, [int]$Index)
-    $surface = if ($Index % 2 -eq 1) { $C_RowAlt } else { [System.Drawing.Color]::White }
+    $surface = if ($Index % 2 -eq 1) { $C_RowAlt } else { $C_Row }
     $row = New-Object System.Windows.Forms.Panel
-    $row.Height = 30
+    $row.Height = 32
     $row.BackColor = $surface
+
+    # bottom separator line for clear row-to-row contrast
+    $sep = New-Object System.Windows.Forms.Panel
+    $sep.Height = 1
+    $sep.Dock = 'Bottom'
+    $sep.BackColor = $C_RowLine
+    $row.Controls.Add($sep)
 
     $media = New-Object System.Windows.Forms.Label
     $media.Text = [char]0xE714
     $media.Font = $Font_Icon
     $media.ForeColor = $C_Media
     $media.TextAlign = 'MiddleCenter'
-    $media.Size = New-Object System.Drawing.Size(22, 30)
+    $media.Size = New-Object System.Drawing.Size(22, 31)
     $media.Location = New-Object System.Drawing.Point(5, 0)
     $media.BackColor = $surface
     $row.Controls.Add($media)
@@ -370,7 +443,7 @@ function New-QueueRow {
     $lbl.ForeColor = $C_Ink
     $lbl.AutoEllipsis = $true
     $lbl.Location = New-Object System.Drawing.Point(30, 0)
-    $lbl.Size = New-Object System.Drawing.Size(220, 30)
+    $lbl.Size = New-Object System.Drawing.Size(200, 31)
     $lbl.TextAlign = 'MiddleLeft'
     $lbl.BackColor = $surface
     $row.Controls.Add($lbl)
@@ -378,14 +451,14 @@ function New-QueueRow {
     $pill = New-Object Dsdl.Pill
     $pill.Font = $Font_Pill
     $pill.BackColor = $surface
-    $pill.Size = New-Object System.Drawing.Size(84, 30)
-    $pill.Location = New-Object System.Drawing.Point(256, 0)
+    $pill.Size = New-Object System.Drawing.Size(84, 31)
+    $pill.Location = New-Object System.Drawing.Point(236, 0)
     $row.Controls.Add($pill)
 
     $prog = New-Object Dsdl.ProgressRound
     $prog.BackColor = $surface
-    $prog.Size = New-Object System.Drawing.Size(120, 30)
-    $prog.Location = New-Object System.Drawing.Point(344, 0)
+    $prog.Size = New-Object System.Drawing.Size(110, 31)
+    $prog.Location = New-Object System.Drawing.Point(324, 0)
     $prog.Visible = $false
     $row.Controls.Add($prog)
 
@@ -393,26 +466,41 @@ function New-QueueRow {
     $pct.Text = '0%'
     $pct.Font = $Font_UI
     $pct.ForeColor = $C_Muted
-    $pct.Size = New-Object System.Drawing.Size(42, 30)
-    $pct.Location = New-Object System.Drawing.Point(470, 0)
+    $pct.Size = New-Object System.Drawing.Size(40, 31)
+    $pct.Location = New-Object System.Drawing.Point(440, 0)
     $pct.TextAlign = 'MiddleLeft'
     $pct.Visible = $false
     $pct.BackColor = $surface
     $row.Controls.Add($pct)
 
+    $del = New-Object System.Windows.Forms.Label
+    $del.Text = [char]0x2715   # ✕
+    $del.Font = $Font_Del
+    $del.ForeColor = $C_Del
+    $del.TextAlign = 'MiddleCenter'
+    $del.Size = New-Object System.Drawing.Size(22, 31)
+    $del.Location = New-Object System.Drawing.Point(486, 0)
+    $del.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $del.BackColor = $surface
+    $row.Controls.Add($del)
+
     $item = [PSCustomObject]@{
-        Url = $Url; Title = $Title; Row = $row
+        Id = [guid]::NewGuid().ToString('N'); Url = $Url; Title = $Title; Row = $row
         TitleLabel = $lbl; Pill = $pill; Progress = $prog; PercentLabel = $pct
-        State = '대기'; Media = $media
+        State = '대기'; Media = $media; DeleteButton = $del
     }
+    $row.Tag = $item
+
+    $del.Add_Click({ Remove-QueueItem -Item $item }.GetNewClosure())
 
     $row.Add_Resize({
             $w = $this.Width
-            $pct.Left = $w - 46
-            $prog.Left = $pct.Left - 124
-            $prog.Width = 120
+            $del.Left = $w - 26
+            $pct.Left = $del.Left - 42
+            $prog.Left = $pct.Left - 114
+            $prog.Width = 110
             $pill.Left = $prog.Left - 90
-            $lbl.Width = [Math]::Max(80, $pill.Left - 36)
+            $lbl.Width = [Math]::Max(70, $pill.Left - 36)
         }.GetNewClosure())
     return $item
 }
@@ -433,6 +521,7 @@ function Add-DownloadToQueue {
     $script:RowsHost.Controls.SetChildIndex($item.Row, 0)
     $item.Row.Width = $script:RowsHost.ClientSize.Width
     Set-ItemState -Item $item -State '대기'
+    Update-RowStripes
     $script:Pending.Enqueue($item)
     Start-NextDownloadIfIdle
     return $true
@@ -623,7 +712,7 @@ $cmbResolution.Size = New-Object System.Drawing.Size(150, 24)
 $cmbResolution.DropDownStyle = 'DropDownList'
 $cmbResolution.FlatStyle = 'Flat'
 $cmbResolution.Font = $Font_UI
-$cmbResolution.BackColor = [System.Drawing.Color]::White
+$cmbResolution.BackColor = $C_ComboBg
 $cmbResolution.DisplayMember = 'Display'
 @(
     [PSCustomObject]@{ Display = '최고화질 (제한 없음)'; Value = 'best' }
@@ -648,7 +737,7 @@ $cmbBrowser.Size = New-Object System.Drawing.Size(200, 24)
 $cmbBrowser.DropDownStyle = 'DropDownList'
 $cmbBrowser.FlatStyle = 'Flat'
 $cmbBrowser.Font = $Font_UI
-$cmbBrowser.BackColor = [System.Drawing.Color]::White
+$cmbBrowser.BackColor = $C_ComboBg
 $cmbBrowser.DisplayMember = 'Display'
 @(
     [PSCustomObject]@{ Display = '자동 (권장)'; Value = 'auto' }
@@ -662,12 +751,26 @@ $script:CmbBrowser = $cmbBrowser
 
 # --- queue card ---
 $queueCard = New-Object Dsdl.HeaderCard
-$queueCard.HeaderString = '다운로드 큐 (0)'
+$queueCard.Font = $Font_Head
+$queueCard.HeaderString = 'Download Queue (0)'
 $queueCard.Location = New-Object System.Drawing.Point($M, 124)
 $queueCard.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left -bor `
     [System.Windows.Forms.AnchorStyles]::Right -bor [System.Windows.Forms.AnchorStyles]::Bottom
 $form.Controls.Add($queueCard)
 $script:QueueCard = $queueCard
+
+$btnClear = New-Object Dsdl.RoundButton
+$btnClear.Text = '모두 지우기'
+$btnClear.Font = $Font_Small
+$btnClear.ForeColor = [System.Drawing.ColorTranslator]::FromHtml('#773309')
+$btnClear.BackColor = [System.Drawing.ColorTranslator]::FromHtml('#ffead8')
+$btnClear.BorderColor = [System.Drawing.ColorTranslator]::FromHtml('#e4b48f')
+$btnClear.HoverFill = [System.Drawing.ColorTranslator]::FromHtml('#ffdcc2')
+$btnClear.Size = New-Object System.Drawing.Size(80, 22)
+$btnClear.Location = New-Object System.Drawing.Point(560, 4)
+$btnClear.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Right
+$queueCard.Controls.Add($btnClear)
+$script:BtnClear = $btnClear
 
 $rowsHost = New-Object System.Windows.Forms.Panel
 $rowsHost.Location = New-Object System.Drawing.Point(2, 31)
@@ -678,8 +781,8 @@ $script:RowsHost = $rowsHost
 
 # --- log toggle + card ---
 $btnToggleLog = New-Object System.Windows.Forms.Label
-$btnToggleLog.Text = '▾  진행 로그'
-$btnToggleLog.Font = $Font_UIBold
+$btnToggleLog.Text = '▾  Progress Log'
+$btnToggleLog.Font = $Font_Small
 $btnToggleLog.ForeColor = [System.Drawing.ColorTranslator]::FromHtml('#773309')
 $btnToggleLog.AutoSize = $true
 $btnToggleLog.Cursor = [System.Windows.Forms.Cursors]::Hand
@@ -741,14 +844,14 @@ function Update-Layout {
         $rtbLog.SetBounds(8, 8, $logCard.ClientSize.Width - 16, $logCard.ClientSize.Height - 16)
         $script:BtnToggleLog.Left = $m + 2
         $script:BtnToggleLog.Top = $logCard.Top - $toggleH
-        $script:BtnToggleLog.Text = '▾  진행 로그'
+        $script:BtnToggleLog.Text = '▾  Progress Log'
         $queueBottom = $script:BtnToggleLog.Top - $gap
     }
     else {
         $logCard.Visible = $false
         $script:BtnToggleLog.Left = $m + 2
         $script:BtnToggleLog.Top = $h - $m - $toggleH
-        $script:BtnToggleLog.Text = '▸  진행 로그'
+        $script:BtnToggleLog.Text = '▸  Progress Log'
         $queueBottom = $script:BtnToggleLog.Top - $gap
     }
 
@@ -757,8 +860,13 @@ function Update-Layout {
     $queueCard.Top = $queueTop
     $queueCard.Height = [Math]::Max(80, $queueBottom - $queueTop)
 
-    $rowsHost.SetBounds(2, 31, $queueCard.ClientSize.Width - 4, $queueCard.ClientSize.Height - 33)
+    $script:BtnClear.Left = $queueCard.ClientSize.Width - $script:BtnClear.Width - 8
+    $script:BtnClear.Top = 4
+    # leave a 2px inset at the bottom so the card's rounded border stays unbroken
+    $rowsHost.SetBounds(2, 31, $queueCard.ClientSize.Width - 4, $queueCard.ClientSize.Height - 34)
     foreach ($c in $rowsHost.Controls) { $c.Width = $rowsHost.ClientSize.Width }
+    $queueCard.Invalidate()
+    if ($logCard.Visible) { $logCard.Invalidate() }
 }
 
 $form.Add_Resize({ Update-Layout })
@@ -767,6 +875,8 @@ $btnToggleLog.Add_Click({
         $script:LogVisible = !$script:LogVisible
         Update-Layout
     })
+
+$btnClear.Add_Click({ Clear-Queue })
 
 $btnPaste.Add_Click({
         try {
@@ -825,7 +935,11 @@ $cmbBrowser.SelectedItem = if ($selectedBrowser) { $selectedBrowser } else { $cm
 
 $form.Add_Shown({
         Update-Layout
-        if (![string]::IsNullOrWhiteSpace($InitialUrl)) { [void](Add-DownloadToQueue -Url $InitialUrl) }
+        if (![string]::IsNullOrWhiteSpace($InitialUrl)) {
+            foreach ($u in ($InitialUrl -split '[,\r\n]')) {
+                if (![string]::IsNullOrWhiteSpace($u)) { [void](Add-DownloadToQueue -Url $u.Trim()) }
+            }
+        }
     })
 Update-Layout
 

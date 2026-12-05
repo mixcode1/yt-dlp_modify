@@ -242,6 +242,7 @@ except Exception as exc:
 
         $downloadArgs = @(
             '--no-playlist', '--windows-filenames', '--trim-filenames', '180',
+            '--encoding', 'utf-8',
             '-P', $DownloadDirectory, '-o', $outputTemplate,
             '-f', $formatSelector, '--merge-output-format', 'mp4',
             '--concurrent-fragments', '4', '--retries', '10', '--fragment-retries', '10'
