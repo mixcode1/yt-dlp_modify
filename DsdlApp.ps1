@@ -1,4 +1,4 @@
-# dsdl GUI app: paste a URL, it queues and downloads one at a time, with a
+﻿# dsdl GUI app: paste a URL, it queues and downloads one at a time, with a
 # collapsible console-style log panel. Settings (folder/resolution/Vimeo
 # login) persist across restarts. Install with Install-DsdlApp.ps1.
 

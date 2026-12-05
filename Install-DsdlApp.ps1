@@ -1,4 +1,4 @@
-# One-shot setup for a fresh Windows computer: installs/updates Python,
+﻿# One-shot setup for a fresh Windows computer: installs/updates Python,
 # ffmpeg and yt-dlp, installs the dsdl CLI profile (via dsdl-profile.ps1
 # -Install), installs the dsdl GUI app, and adds a desktop shortcut for it.
 # Run from the folder this file is in: .\Install-DsdlApp.ps1
