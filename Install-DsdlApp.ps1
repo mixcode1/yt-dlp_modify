@@ -1,13 +1,17 @@
-﻿# One-shot setup for a fresh Windows computer: installs/updates Python,
-# ffmpeg and yt-dlp, installs the dsdl CLI profile (via dsdl-profile.ps1
-# -Install), installs the dsdl GUI app, and adds a desktop shortcut for it.
+﻿# One-shot setup for a fresh Windows computer: asks for the basic settings
+# (download folder / resolution / Vimeo login browser), installs/updates
+# Python, ffmpeg, Git, Deno and yt-dlp, installs the dsdl CLI profile (via
+# dsdl-profile.ps1 -Install), installs the dsdl GUI app, saves the chosen
+# settings for it, and adds a desktop shortcut.
 # Run from the folder this file is in: .\Install-DsdlApp.ps1
+# (or double-click install.bat in the same folder)
 param()
 
 $ErrorActionPreference = 'Continue'
 $sourceDirectory = $PSScriptRoot
 $moduleDirectory = Join-Path $env:LOCALAPPDATA 'dsdl'
 $binDirectory = Join-Path $moduleDirectory 'bin'
+$settingsPath = Join-Path $moduleDirectory 'app-settings.json'
 New-Item -ItemType Directory -Path $moduleDirectory -Force -ErrorAction Stop | Out-Null
 New-Item -ItemType Directory -Path $binDirectory -Force -ErrorAction Stop | Out-Null
 
@@ -27,7 +31,52 @@ function Add-ToUserPath {
     }
 }
 
-Write-Host "`n== 1/5: 기본 프로그램 설치/업데이트 ==" -ForegroundColor Cyan
+function Read-MenuChoice {
+    param([string]$Prompt, [string[]]$Options, [string[]]$Values, [int]$DefaultIndex)
+    for ($i = 0; $i -lt $Options.Count; $i++) {
+        $marker = if ($i -eq $DefaultIndex) { ' (기본값)' } else { '' }
+        Write-Host ("  {0}) {1}{2}" -f ($i + 1), $Options[$i], $marker)
+    }
+    $raw = Read-Host $Prompt
+    if ([string]::IsNullOrWhiteSpace($raw)) { return $Values[$DefaultIndex] }
+    $index = 0
+    if ([int]::TryParse($raw.Trim(), [ref]$index) -and $index -ge 1 -and $index -le $Values.Count) {
+        return $Values[$index - 1]
+    }
+    Write-Host '입력을 이해하지 못해 기본값을 사용합니다.' -ForegroundColor DarkGray
+    return $Values[$DefaultIndex]
+}
+
+Write-Host "`n== 1/6: 기본 설정 ==" -ForegroundColor Cyan
+$defaultDownloadDirectory = Join-Path ([Environment]::GetFolderPath('MyVideos')) 'yt-dlp'
+Write-Host "다운로드 폴더 (Enter = 기본값: $defaultDownloadDirectory)"
+$chosenFolder = Read-Host '폴더 경로'
+if ([string]::IsNullOrWhiteSpace($chosenFolder)) { $chosenFolder = $defaultDownloadDirectory }
+New-Item -ItemType Directory -Path $chosenFolder -Force -ErrorAction SilentlyContinue | Out-Null
+
+Write-Host "`n기본 해상도:"
+$chosenResolution = Read-MenuChoice -Prompt '선택 (Enter = 1)' `
+    -Options @('최고화질 (제한 없음)', '1080p 이하', '720p 이하', '480p 이하') `
+    -Values @('best', '1080', '720', '480') -DefaultIndex 0
+
+Write-Host "`nVimeo 로그인 브라우저:"
+$chosenBrowser = Read-MenuChoice -Prompt '선택 (Enter = 1)' `
+    -Options @('자동 (저장된 쿠키 -> Whale -> Firefox)', 'Whale', 'Firefox') `
+    -Values @('auto', 'whale', 'firefox') -DefaultIndex 0
+
+try {
+    @{
+        DownloadDirectory = $chosenFolder
+        Resolution        = $chosenResolution
+        Browser           = $chosenBrowser
+    } | ConvertTo-Json | Set-Content -LiteralPath $settingsPath -Encoding UTF8
+    $results['설정'] = "저장 완료 ($settingsPath)"
+}
+catch {
+    $results['설정'] = "저장 실패: $($_.Exception.Message)"
+}
+
+Write-Host "`n== 2/6: 기본 프로그램 설치/업데이트 ==" -ForegroundColor Cyan
 
 # --- winget ---
 $winget = Get-Command winget -ErrorAction SilentlyContinue
@@ -90,6 +139,55 @@ elseif (!$results.Contains('ffmpeg')) {
     $results['ffmpeg'] = '이미 설치되어 있음'
 }
 
+# --- Git (needed to git pull/push updates to this project) ---
+if ($winget) {
+    try {
+        Write-Host '[설치] Git...' -ForegroundColor DarkGray
+        & winget install --id Git.Git -e --silent --accept-package-agreements --accept-source-agreements 2>&1 | Out-Null
+        & winget upgrade --id Git.Git --silent --accept-package-agreements --accept-source-agreements 2>&1 | Out-Null
+        $results['Git'] = 'winget으로 설치/업데이트 시도 완료'
+    }
+    catch {
+        $results['Git'] = "실패: $($_.Exception.Message)"
+    }
+}
+else {
+    $results['Git'] = 'winget 없음 - 건너뜀 (https://git-scm.com/download/win 에서 직접 설치 가능)'
+}
+
+# --- Deno (yt-dlp uses it to solve YouTube's JS signature/PO token challenges) ---
+if (Get-Command deno -ErrorAction SilentlyContinue) {
+    $results['Deno'] = '이미 설치되어 있음'
+}
+elseif ($winget) {
+    try {
+        Write-Host '[설치] Deno...' -ForegroundColor DarkGray
+        & winget install --id DenoLand.Deno -e --silent --accept-package-agreements --accept-source-agreements 2>&1 | Out-Null
+        & winget upgrade --id DenoLand.Deno --silent --accept-package-agreements --accept-source-agreements 2>&1 | Out-Null
+        if (Get-Command deno -ErrorAction SilentlyContinue) {
+            $results['Deno'] = 'winget으로 설치 완료'
+        }
+        else {
+            throw 'winget 설치 후에도 deno 명령을 찾을 수 없습니다.'
+        }
+    }
+    catch {
+        $results['Deno'] = "winget 실패, 직접 설치로 재시도: $($_.Exception.Message)"
+    }
+}
+if (!$results.Contains('Deno') -or $results['Deno'] -like 'winget 실패*') {
+    try {
+        Write-Host '[설치] Deno (직접 설치 스크립트)...' -ForegroundColor DarkGray
+        $env:DENO_INSTALL = Join-Path $env:LOCALAPPDATA 'dsdl\deno'
+        Invoke-WebRequest -Uri 'https://deno.land/install.ps1' -UseBasicParsing | Invoke-Expression
+        Add-ToUserPath -Directory (Join-Path $env:DENO_INSTALL 'bin')
+        $results['Deno'] = "직접 설치 스크립트로 설치 완료 ($env:DENO_INSTALL\bin)"
+    }
+    catch {
+        $results['Deno'] = "실패: $($_.Exception.Message) - YouTube 다운로드 시 JS 챌린지 해결이 안 될 수 있습니다."
+    }
+}
+
 # --- yt-dlp (standalone exe, so dsdl's daily "-U" self-update keeps working) ---
 try {
     Write-Host '[설치] yt-dlp...' -ForegroundColor DarkGray
@@ -102,7 +200,7 @@ catch {
     $results['yt-dlp'] = "실패: $($_.Exception.Message)"
 }
 
-Write-Host "`n== 2/5: dsdl CLI 설치 ==" -ForegroundColor Cyan
+Write-Host "`n== 3/6: dsdl CLI 설치 ==" -ForegroundColor Cyan
 try {
     $dsdlProfileSource = Join-Path $sourceDirectory 'dsdl-profile.ps1'
     if (!(Test-Path -LiteralPath $dsdlProfileSource -PathType Leaf)) { throw 'dsdl-profile.ps1을 찾을 수 없습니다.' }
@@ -113,7 +211,7 @@ catch {
     $results['dsdl CLI'] = "실패: $($_.Exception.Message)"
 }
 
-Write-Host "`n== 3/5: dsdl 앱 파일 설치 ==" -ForegroundColor Cyan
+Write-Host "`n== 4/6: dsdl 앱 파일 설치 ==" -ForegroundColor Cyan
 try {
     foreach ($file in @('Invoke-DsdlDownload.ps1', 'DsdlApp.ps1')) {
         $src = Join-Path $sourceDirectory $file
@@ -129,7 +227,7 @@ catch {
     $results['dsdl 앱 파일'] = "실패: $($_.Exception.Message)"
 }
 
-Write-Host "`n== 4/5: 바탕화면 바로가기 생성 ==" -ForegroundColor Cyan
+Write-Host "`n== 5/6: 바탕화면 바로가기 생성 ==" -ForegroundColor Cyan
 try {
     $appPath = Join-Path $moduleDirectory 'DsdlApp.ps1'
     $desktop = [Environment]::GetFolderPath('Desktop')
@@ -147,7 +245,7 @@ catch {
     $results['바로가기'] = "실패: $($_.Exception.Message)"
 }
 
-Write-Host "`n== 5/5: 결과 ==" -ForegroundColor Cyan
+Write-Host "`n== 6/6: 결과 ==" -ForegroundColor Cyan
 foreach ($key in $results.Keys) {
     Write-Host ("- {0}: {1}" -f $key, $results[$key])
 }

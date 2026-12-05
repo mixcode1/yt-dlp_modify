@@ -178,8 +178,8 @@ function Test-CurrentDownloadFinished {
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'dsdl'
 $form.StartPosition = 'CenterScreen'
-$form.Size = New-Object System.Drawing.Size(680, 560)
-$form.MinimumSize = New-Object System.Drawing.Size(680, 360)
+$form.ClientSize = New-Object System.Drawing.Size(680, 400)
+$form.MinimumSize = New-Object System.Drawing.Size(700, 300)
 $script:Form = $form
 
 $lblUrl = New-Object System.Windows.Forms.Label
@@ -272,7 +272,7 @@ $lvQueue = New-Object System.Windows.Forms.ListView
 $lvQueue.Location = New-Object System.Drawing.Point(10, 120)
 $lvQueue.Size = New-Object System.Drawing.Size(650, 180)
 $lvQueue.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left -bor `
-    [System.Windows.Forms.AnchorStyles]::Right -bor [System.Windows.Forms.AnchorStyles]::Bottom
+    [System.Windows.Forms.AnchorStyles]::Right
 $lvQueue.View = 'Details'
 $lvQueue.FullRowSelect = $true
 $lvQueue.GridLines = $true
@@ -285,14 +285,15 @@ $btnToggleLog = New-Object System.Windows.Forms.Button
 $btnToggleLog.Text = '진행 로그 숨기기 ▼'
 $btnToggleLog.Location = New-Object System.Drawing.Point(10, 308)
 $btnToggleLog.Size = New-Object System.Drawing.Size(650, 26)
-$btnToggleLog.Anchor = [System.Windows.Forms.AnchorStyles]::Bottom -bor [System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Right
+$btnToggleLog.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Right
 $form.Controls.Add($btnToggleLog)
+$script:BtnToggleLog = $btnToggleLog
 
 $rtbLog = New-Object System.Windows.Forms.RichTextBox
 $rtbLog.Location = New-Object System.Drawing.Point(10, 338)
 $rtbLog.Size = New-Object System.Drawing.Size(650, 180)
-$rtbLog.Anchor = [System.Windows.Forms.AnchorStyles]::Bottom -bor [System.Windows.Forms.AnchorStyles]::Left -bor `
-    [System.Windows.Forms.AnchorStyles]::Right -bor [System.Windows.Forms.AnchorStyles]::Top
+$rtbLog.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left -bor `
+    [System.Windows.Forms.AnchorStyles]::Right
 $rtbLog.ReadOnly = $true
 $rtbLog.BackColor = [System.Drawing.Color]::Black
 $rtbLog.ForeColor = [System.Drawing.Color]::White
@@ -302,18 +303,41 @@ $rtbLog.ScrollBars = 'Both'
 $form.Controls.Add($rtbLog)
 $script:RtbLog = $rtbLog
 
+# Vertical layout is computed explicitly here instead of leaning on Anchor
+# auto-resize, since mixing Anchor=Bottom with manually setting $form.Height
+# (or $form.Size, which includes the title bar/borders that ClientSize
+# excludes) is what previously clipped the right/bottom edges and broke the
+# log-collapse toggle. Only this function ever repositions these controls.
 $script:LogVisible = $true
+function Update-Layout {
+    $queueTop = 120
+    $queueHeight = 180
+    $gap = 6
+    $toggleHeight = 26
+    $logHeight = 180
+    $margin = 10
+
+    $toggleTop = $queueTop + $queueHeight + $gap
+    $script:BtnToggleLog.Location = New-Object System.Drawing.Point(10, $toggleTop)
+
+    if ($script:LogVisible) {
+        $logTop = $toggleTop + $toggleHeight + $gap
+        $script:RtbLog.Location = New-Object System.Drawing.Point(10, $logTop)
+        $script:RtbLog.Visible = $true
+        $clientHeight = $logTop + $logHeight + $margin
+    }
+    else {
+        $script:RtbLog.Visible = $false
+        $clientHeight = $toggleTop + $toggleHeight + $margin
+    }
+
+    $script:Form.ClientSize = New-Object System.Drawing.Size($script:Form.ClientSize.Width, $clientHeight)
+}
+
 $btnToggleLog.Add_Click({
         $script:LogVisible = !$script:LogVisible
-        $script:RtbLog.Visible = $script:LogVisible
-        if ($script:LogVisible) {
-            $btnToggleLog.Text = '진행 로그 숨기기 ▼'
-            $form.Height = 560
-        }
-        else {
-            $btnToggleLog.Text = '진행 로그 보기 ▲'
-            $form.Height = 360
-        }
+        $btnToggleLog.Text = if ($script:LogVisible) { '진행 로그 숨기기 ▼' } else { '진행 로그 보기 ▲' }
+        Update-Layout
     })
 
 $btnAdd.Add_Click({
@@ -359,6 +383,8 @@ $selectedResolution = $cmbResolution.Items | Where-Object { $_.Value -eq $settin
 $cmbResolution.SelectedItem = if ($selectedResolution) { $selectedResolution } else { $cmbResolution.Items[0] }
 $selectedBrowser = $cmbBrowser.Items | Where-Object { $_.Value -eq $settings.Browser } | Select-Object -First 1
 $cmbBrowser.SelectedItem = if ($selectedBrowser) { $selectedBrowser } else { $cmbBrowser.Items[0] }
+
+Update-Layout
 
 # Drains the background process-output queue and checks for a finished
 # download, both on the UI thread, a few times a second.

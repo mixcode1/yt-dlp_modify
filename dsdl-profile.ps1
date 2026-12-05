@@ -243,7 +243,8 @@ except Exception as exc:
         $downloadArgs = @(
             '--no-playlist', '--windows-filenames', '--trim-filenames', '180',
             '-P', $DownloadDirectory, '-o', $outputTemplate,
-            '-f', $formatSelector, '--merge-output-format', 'mp4'
+            '-f', $formatSelector, '--merge-output-format', 'mp4',
+            '--concurrent-fragments', '4', '--retries', '10', '--fragment-retries', '10'
         )
         if ($refererUrl) { $downloadArgs += @('--referer', $refererUrl) }
 
@@ -259,19 +260,30 @@ except Exception as exc:
             }
         }
 
-        # Cookie source order for Vimeo: a saved cookies file first (works even
-        # while Whale is open, since it never touches the browser), then Whale,
-        # then Firefox. Whichever browser attempt succeeds also dumps its
-        # cookies to that file, so once one run succeeds, later runs use the
-        # file and never need the browser again until those cookies expire.
-        $vimeoCookiesFile = Join-Path $stateDirectory 'vimeo-cookies.txt'
-        $cookieAttempts = @(@{ Mode = 'none'; Name = $null })
+        # Cookie fallback chain: for most sites, try with no cookies first (the
+        # fast path that already works for public videos). If that fails, and
+        # the caller didn't force a specific browser, fall back through a
+        # saved cookies file (works even while the browser is open, since it
+        # never touches the browser), then Whale, then Firefox. Vimeo skips
+        # the no-cookie attempt since it almost always needs a login. Whatever
+        # browser attempt succeeds also dumps its cookies to the shared file,
+        # so once one run succeeds, later runs use the file first and only
+        # fall back to the browser again once those cookies expire. Each
+        # attempt is itself retried once, since a transient failure (e.g. a
+        # signed download URL expiring on a slow connection) often succeeds on
+        # a fresh try that re-extracts new URLs.
+        $cookiesFile = Join-Path $stateDirectory 'browser-cookies.txt'
+        $legacyCookiesFile = Join-Path $stateDirectory 'vimeo-cookies.txt'
+        if (!(Test-Path -LiteralPath $cookiesFile -PathType Leaf) -and (Test-Path -LiteralPath $legacyCookiesFile -PathType Leaf)) {
+            Copy-Item -LiteralPath $legacyCookiesFile -Destination $cookiesFile -ErrorAction SilentlyContinue
+        }
         if (![string]::IsNullOrWhiteSpace($Browser)) {
             $cookieAttempts = @(@{ Mode = 'browser'; Name = $Browser })
         }
-        elseif ($isVimeo) {
+        else {
             $cookieAttempts = @()
-            if (Test-Path -LiteralPath $vimeoCookiesFile -PathType Leaf) {
+            if (!$isVimeo) { $cookieAttempts += @{ Mode = 'none'; Name = 'no cookies' } }
+            if (Test-Path -LiteralPath $cookiesFile -PathType Leaf) {
                 $cookieAttempts += @{ Mode = 'file'; Name = 'saved cookies file' }
             }
             $cookieAttempts += @{ Mode = 'browser'; Name = 'whale' }
@@ -279,26 +291,33 @@ except Exception as exc:
         }
         Write-Host "`nSite: $targetHost" -ForegroundColor Cyan
         Write-Host "Save to: $DownloadDirectory`n" -ForegroundColor Cyan
+        $usedCookieFallback = $false
         $downloadExitCode = 1
         for ($i = 0; $i -lt $cookieAttempts.Count; $i++) {
             $attempt = $cookieAttempts[$i]
             $attemptArgs = @($downloadArgs)
             if ($attempt.Mode -eq 'file') {
                 Write-Host "Login cookies: $($attempt.Name)" -ForegroundColor Cyan
-                $attemptArgs += @('--cookies', $vimeoCookiesFile)
+                $attemptArgs += @('--cookies', $cookiesFile)
+                $usedCookieFallback = $true
             }
             elseif ($attempt.Mode -eq 'browser') {
                 Write-Host "Login cookies: $($attempt.Name)" -ForegroundColor Cyan
-                $attemptArgs += @('--cookies-from-browser', $attempt.Name)
-                if ($isVimeo) {
-                    # Persist whatever cookies this attempt ends up using, so a
-                    # success here refreshes the saved file for next time.
-                    $attemptArgs += @('--cookies', $vimeoCookiesFile)
-                }
+                # Persist whatever cookies this attempt ends up using, so a
+                # success here refreshes the saved file for next time.
+                $attemptArgs += @('--cookies-from-browser', $attempt.Name, '--cookies', $cookiesFile)
+                $usedCookieFallback = $true
             }
             $attemptArgs += @('--', $targetUrl)
-            & $ytExecutable @attemptArgs
-            $downloadExitCode = $LASTEXITCODE
+            for ($retry = 0; $retry -lt 2; $retry++) {
+                if ($retry -gt 0) {
+                    Write-Warning "Retrying this attempt once more (fresh URLs may fix an expired/transient 403)..."
+                    Start-Sleep -Seconds 2
+                }
+                & $ytExecutable @attemptArgs
+                $downloadExitCode = $LASTEXITCODE
+                if ($downloadExitCode -eq 0) { break }
+            }
             if ($downloadExitCode -eq 0) { break }
             if ($i -lt $cookieAttempts.Count - 1) {
                 $nextName = $cookieAttempts[$i + 1].Name
@@ -306,8 +325,8 @@ except Exception as exc:
             }
         }
         if ($downloadExitCode -ne 0) {
-            if ($isVimeo) {
-                throw "Vimeo failed (exit code: $downloadExitCode). Sign in to Vimeo in Whale or Firefox, then retry - a successful run saves working cookies to '$vimeoCookiesFile' so later downloads won't need the browser. For cookie-copy errors, close that browser (including background processes), then retry. See the original errors above."
+            if ($usedCookieFallback) {
+                throw "Download failed (exit code: $downloadExitCode). Sign in on this site in Whale or Firefox, then retry - a successful run saves working cookies to '$cookiesFile' so later downloads won't need the browser. For cookie-copy errors, close that browser (including background processes), then retry. See the original errors above."
             }
             throw "yt-dlp failed (exit code: $downloadExitCode). See the error above."
         }
